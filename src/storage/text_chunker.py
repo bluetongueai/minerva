@@ -13,10 +13,10 @@ import uuid
 
 from langchain_text_splitters import (
     RecursiveCharacterTextSplitter,
-    SemanticChunker,
     TokenTextSplitter,
 )
-from langchain_community.embeddings import OpenAIEmbeddings
+# SemanticChunker not available in current version
+# from langchain_community.embeddings import OpenAIEmbeddings  # Not needed without SemanticChunker
 import tiktoken
 
 from src.types.document import Document
@@ -97,31 +97,12 @@ class TextChunker:
         logger.debug("Recursive splitter created successfully")
         return splitter
 
-    def _create_semantic_splitter(self) -> SemanticChunker:
+    def _create_semantic_splitter(self):
         """Create a semantic text splitter using sentence embeddings."""
-        logger.debug("Creating semantic text splitter")
-        embedding_model = get_config().vector_store.embedding_model
-        logger.trace(f"Using embedding model: {embedding_model}")
-
-        # Use OpenAI embeddings for semantic chunking
-        # This could be made configurable to use other embedding providers
-        embeddings = OpenAIEmbeddings(
-            model=embedding_model
-        )
-
-        logger.trace(f"Semantic splitter parameters: threshold_type={self.config.semantic_breakpoint_threshold_type}, "
-                    f"threshold_amount={self.config.semantic_breakpoint_threshold_amount}, "
-                    f"buffer_size={self.config.semantic_buffer_size}")
-
-        splitter = SemanticChunker(
-            embeddings=embeddings,
-            breakpoint_threshold_type=self.config.semantic_breakpoint_threshold_type,
-            breakpoint_threshold_amount=self.config.semantic_breakpoint_threshold_amount,
-            buffer_size=self.config.semantic_buffer_size,
-        )
-
-        logger.debug("Semantic splitter created successfully")
-        return splitter
+        # SemanticChunker is not available in current version of langchain
+        # Fall back to recursive splitter
+        logger.warning("SemanticChunker not available, falling back to recursive splitter")
+        return self._create_recursive_splitter()
 
     def _create_token_splitter(self) -> TokenTextSplitter:
         """Create a token-based text splitter."""

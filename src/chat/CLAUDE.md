@@ -1,0 +1,277 @@
+# CLAUDE.md - Chat Module Documentation
+
+This document provides guidance for working with the chat module in the ArXiv RAG processor.
+
+## Module Overview
+
+The chat module implements conversational RAG (Retrieval-Augmented Generation) functionality, enabling interactive Q&A sessions with indexed academic papers. It bridges the vector store, LLM clients, and API endpoints to provide context-aware conversational experiences.
+
+## Architecture
+
+### Core Components
+
+#### 1. ConversationService (`service.py`)
+The main service orchestrating conversational RAG operations:
+- **Purpose**: Handles chat interactions with the document index
+- **Key Responsibilities**:
+  - Context retrieval from ChromaDB
+  - Token-budgeted context window construction
+  - LLM message preparation with retrieved context
+  - Response streaming support
+  - Source document tracking
+
+#### 2. ContextBuilder (`context.py`)
+Intelligent context window management:
+- **Purpose**: Manages token budgets and formats context for different use cases
+- **Key Capabilities**:
+  - Token counting using tiktoken
+  - Multi-strategy context building (general, Q&A, conversational)
+  - Document truncation to fit token limits
+  - Text chunking by token count
+
+#### 3. Data Models (`models.py`)
+Pydantic models defining the conversation interface:
+- **ConversationMessage**: Individual message with role and content
+- **ConversationRequest**: Chat request with history and parameters
+- **SourceDocument**: Retrieved document reference with relevance score
+- **ConversationResponse**: Complete response with sources and token stats
+- **StreamingConversationChunk**: Incremental response for streaming
+
+## Data Flow
+
+```
+User Query → ConversationService
+    ↓
+1. Extract last user message for retrieval
+2. Search ChromaDB for relevant documents
+3. Build token-budgeted context window
+4. Prepare system prompt with context
+5. Send to LLM with conversation history
+6. Return response with sources
+```
+
+## Key Features
+
+### 1. Multi-Mode Chat Operations
+
+#### Index-Wide Chat (`chat_with_index`)
+- Searches entire document collection
+- Supports metadata filtering for scoped queries
+- Returns relevant sources with relevance scores
+
+#### Paper-Specific Chat (`chat_with_paper`)
+- Filters context to single ArXiv paper
+- Maintains conversation context within paper scope
+- Ideal for deep-dive paper analysis
+
+#### Streaming Support (`chat_with_streaming`)
+- Async generator for real-time responses
+- Incremental token delivery
+- Sources and stats in final chunk
+
+### 2. Context Management
+
+#### Token Budget Control
+- Configurable max context tokens (default 3000)
+- Dynamic document inclusion based on token limits
+- Model-specific tokenizer selection
+
+#### Source Attribution
+- Automatic source numbering in prompts
+- Source metadata preservation
+- Relevance score tracking
+
+### 3. Flexible Configuration
+
+#### Request Parameters
+- `max_context_documents`: Number of documents to retrieve (1-20)
+- `max_context_tokens`: Token budget for context (100-10000)
+- `temperature`: LLM creativity control (0.0-2.0)
+- `model`: Override default LLM model
+- `include_sources`: Toggle source inclusion in response
+- `stream`: Enable streaming responses
+
+## Integration Points
+
+### Dependencies
+```python
+# Storage layer
+- ChromaDBStore: Vector retrieval
+- DocumentEmbedder: Query embedding
+
+# LLM layer
+- LLMClient: Model interactions
+- Message: LLM message format
+- CompletionConfig: Generation parameters
+
+# Configuration
+- AppConfig: Global settings
+- CompletionConfig: Model-specific config
+```
+
+### API Endpoints (Expected)
+```python
+# Conversational endpoints
+POST /chat               # General index chat
+POST /chat/paper/{id}    # Paper-specific chat
+POST /chat/stream        # Streaming chat
+POST /chat/filtered      # Filtered subset chat
+```
+
+## Implementation Patterns
+
+### 1. Service Initialization
+```python
+service = ConversationService(
+    store=chromadb_store,
+    llm_client=llm_client,
+    embedder=embedder,
+    config=app_config
+)
+```
+
+### 2. Basic Chat Flow
+```python
+# Prepare request
+request = ConversationRequest(
+    messages=[
+        ConversationMessage(role=ConversationRole.USER, content="Question?")
+    ],
+    max_context_documents=5,
+    max_context_tokens=3000
+)
+
+# Execute chat
+response, sources, stats = await service.chat_with_index(request)
+```
+
+### 3. Streaming Implementation
+```python
+async for chunk in service.chat_with_streaming(request):
+    if chunk["finished"]:
+        # Process sources and stats
+        pass
+    else:
+        # Stream delta to client
+        yield chunk["delta"]
+```
+
+## Token Management Strategy
+
+### Token Allocation
+1. **Reserve tokens** for question/history
+2. **Calculate available** for context
+3. **Iteratively add** documents until budget exhausted
+4. **Truncate last** document if partially fits
+
+### Model-Specific Handling
+- Attempts model-specific tokenizer via tiktoken
+- Falls back to cl100k_base encoding
+- Provides quick estimation (4 chars ≈ 1 token)
+
+## Error Handling
+
+### Common Scenarios
+1. **No user messages**: Raises ValueError
+2. **Token overflow**: Gracefully truncates context
+3. **Missing tokenizer**: Falls back to default
+4. **Empty retrieval**: Returns with empty context
+
+## Performance Considerations
+
+### Optimization Points
+1. **Batch retrieval**: Single vector search per request
+2. **Token pre-calculation**: Avoids redundant encoding
+3. **Streaming support**: Reduces time-to-first-token
+4. **Context caching**: Potential for conversation-level cache
+
+### Scalability Factors
+- Document retrieval count (configurable)
+- Context window size (token-limited)
+- Conversation history depth (managed in prompts)
+- Concurrent request handling (async-ready)
+
+## Future Enhancements
+
+### Potential Improvements
+1. **Conversation persistence**: Store/retrieve chat history
+2. **Multi-turn context**: Maintain context across turns
+3. **Semantic caching**: Cache similar query results
+4. **Hybrid search**: Combine vector + keyword retrieval
+5. **Citation formatting**: Enhanced source referencing
+6. **User sessions**: Track conversation sessions
+
+### Extension Points
+- Custom prompt templates
+- Alternative context strategies
+- Specialized paper analysis modes
+- Multi-modal content support
+
+## Testing Approach
+
+### Unit Tests
+- Mock ChromaDB responses
+- Token counting verification
+- Context building with limits
+- Message formatting
+
+### Integration Tests
+- End-to-end chat flow
+- Streaming response validation
+- Multi-turn conversations
+- Error scenario handling
+
+## Security Considerations
+
+1. **Input sanitization**: Clean user messages
+2. **Token limits**: Prevent resource exhaustion
+3. **Rate limiting**: Control request frequency
+4. **Content filtering**: Optional safety checks
+5. **Source validation**: Verify document authenticity
+
+## Usage Examples
+
+### Basic Q&A
+```python
+# Simple question about indexed papers
+messages = [
+    ConversationMessage(
+        role=ConversationRole.USER,
+        content="What are the latest advances in transformer architectures?"
+    )
+]
+```
+
+### Paper Analysis
+```python
+# Deep dive into specific paper
+response = await service.chat_with_paper(
+    arxiv_id="2017.03543",  # Attention is All You Need
+    request=ConversationRequest(messages=messages)
+)
+```
+
+### Filtered Research
+```python
+# Query specific categories
+metadata_filter = {"categories": ["cs.CL", "cs.AI"]}
+response = await service.chat_with_index(
+    request=request,
+    metadata_filter=metadata_filter
+)
+```
+
+## Monitoring & Logging
+
+### Key Metrics
+- Token usage per request
+- Context retrieval latency
+- LLM response time
+- Source relevance distribution
+- Conversation length statistics
+
+### Debug Points
+- Query text (truncated for privacy)
+- Retrieved document count
+- Context token usage
+- Total conversation tokens

@@ -6,22 +6,22 @@ from litellm import acompletion, aembedding
 from pydantic import BaseModel, ValidationError
 
 from src.logger import get_logger
-from src.types.llm_types import (
+from src.types.llm.message import Message
+from src.types.llm.completion_response import CompletionResponse
+from src.types.llm.embedding_response import EmbeddingResponse
+from src.types.llm.client import LLMClient
+from src.config import (
     CompletionConfig,
-    CompletionResponse,
     EmbeddingConfig,
-    EmbeddingResponse,
-    ILLMClient,
     LLMClientConfig,
     LLMProvider,
-    Message,
     StructuredOutputConfig,
 )
 
 logger = get_logger(__name__)
 
 
-class BaseLLMClient(ILLMClient):
+class BaseLLMClient(LLMClient):
 
     def __init__(self, config: LLMClientConfig):
         self.config = config

@@ -17,6 +17,8 @@ dependencies = [
     "uvicorn>=0.32.0",
     "numpy>=1.26.0",
     "python-configuration>=0.10.0",
+    "loguru>=0.7.3",
+    "python-multipart>=0.0.20",
 ]
 
 [project.optional-dependencies]

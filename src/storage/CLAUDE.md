@@ -1,263 +1,263 @@
-# Storage Module Development Guide
+# Storage Module Documentation
 
 ## Overview
-The storage module provides a comprehensive document storage and retrieval system optimized for RAG (Retrieval-Augmented Generation) applications. It handles PDF processing, text chunking, embedding generation, and vector storage using ChromaDB.
+
+The storage module implements a complete RAG (Retrieval-Augmented Generation) pipeline for processing academic PDF documents, particularly from ArXiv. It provides a modular, extensible architecture for extracting, chunking, embedding, and storing document content in a vector database.
 
 ## Architecture
 
-### Component Hierarchy
 ```
-StorageEngine (orchestrator)
-    ├── PDFExtractor (content extraction)
-    ├── TextChunker (document splitting)
-    ├── DocumentEmbedder (embedding generation)
-    └── ChromaDBStore (vector storage)
+PDF → PDFExtractor → Document → TextChunker → Chunks → DocumentEmbedder → ChromaDBStore → Vector DB
 ```
 
-### Data Flow
-```
-PDF File → PDFExtractor → Document → TextChunker → Chunks →
-DocumentEmbedder → Embedded Chunks → ChromaDBStore → Vector DB
-```
+## Core Components
 
-## Key Components
+### PDFExtractor (`pdf_extractor.py`)
 
-### 1. StorageEngine (`engine.py`)
-**Purpose**: Main orchestrator that combines all storage components
+Extracts structured content from PDF files while preserving semantic structure.
 
-**Key Methods**:
-- `process_pdf()`: Single PDF processing pipeline
-- `process_pdf_batch()`: Batch PDF processing for efficiency
-- `reindex_documents()`: Regenerate embeddings for existing documents
-- `search()`: Vector similarity search with metadata filtering
+**Key Features:**
+- Section classification (abstract, introduction, conclusion, etc.)
+- Formatting preservation (font size, bounding boxes)
+- Metadata extraction with content-based fallbacks
+- Structured markdown-like output
 
-**Usage Example**:
+**Usage:**
 ```python
-from src.storage.engine import StorageEngine
-from src.types.llm.client import LLMClient
-
-# Initialize
-engine = StorageEngine(llm_client=client)
-
-# Process PDF
-doc_ids = await engine.process_pdf(
-    "paper.pdf",
-    metadata={"category": "research"},
-    chunk_documents=True,
-    generate_embeddings=True
-)
-
-# Search
-results = engine.search(
-    query_text="machine learning",
-    n_results=10
-)
+extractor = PDFExtractor(config)
+document = extractor.extract_from_file("paper.pdf")
 ```
 
-### 2. ChromaDBStore (`chromadb_store.py`)
-**Purpose**: Vector database interface using ChromaDB
+**Important Methods:**
+- `extract_from_file()`: Main extraction entry point
+- `_classify_section()`: Identifies section types using patterns and formatting
+- `_build_structured_content()`: Assembles final structured document
 
-**Key Features**:
-- Persistent or in-memory storage
-- Multiple distance metrics (cosine, L2, inner product)
-- Metadata-based filtering
-- Batch operations
+### TextChunker (`text_chunker.py`)
 
-**Important Methods**:
-- `insert()`: Add documents with optional pre-computed embeddings
-- `search()`: Vector similarity search
-- `search_by_metadata()`: Filter by metadata fields
-- `upsert()`: Insert or update documents
+Splits documents into optimally-sized chunks for embedding and retrieval.
 
-### 3. PDFExtractor (`pdf_extractor.py`)
-**Purpose**: Extract structured content from PDF files
+**Chunking Strategies:**
+- **Recursive**: Hierarchical splitting with configurable separators
+- **Semantic**: Uses sentence embeddings to find semantic boundaries
+- **Token**: Token-aware splitting for model context limits
 
-**Section Classification**:
-- Abstract, Introduction, Conclusion
-- References, Appendix
-- Body text, Headers, Subsections
-
-**Output Format**: Structured markdown with preserved hierarchy
-
-### 4. TextChunker (`text_chunker.py`)
-**Purpose**: Split documents into optimal chunks for embedding
-
-**Strategies**:
-- **Recursive** (default): Character-based with semantic separators
-- **Semantic**: Embedding-based splitting at meaning boundaries
-- **Token**: Model-aware splitting for context limits
-
-**Configuration**:
+**Configuration:**
 ```python
 config = TextChunkingConfig(
     strategy="recursive",
     chunk_size=1000,
     chunk_overlap=200,
-    min_chunk_size=100
+    separators=["\n\n", "\n", " ", ""]
 )
+chunker = TextChunker(config)
+chunks = chunker.chunk_document(document)
 ```
 
-### 5. DocumentEmbedder (`embedder.py`)
-**Purpose**: Generate embeddings using LLM client
+**Key Methods:**
+- `chunk_document()`: Single document chunking
+- `chunk_documents()`: Batch processing
+- `estimate_chunk_count()`: Pre-processing estimation
 
-**Key Features**:
-- Batch processing for efficiency
+### DocumentEmbedder (`embedder.py`)
+
+Generates embeddings using injected LLM clients with provider abstraction.
+
+**Design Pattern:** Dependency injection with `LLMClient` interface
+
+**Usage:**
+```python
+embedder = DocumentEmbedder(llm_client, config)
+embedded_docs = await embedder.embed_documents(chunks)
+```
+
+**Key Features:**
+- Provider-agnostic design
+- Batch processing with configurable batch sizes
 - Token usage tracking
-- Selective embedding updates
+- Conditional updates with force option
+
+### ChromaDBStore (`chromadb_store.py`)
+
+Vector database implementation using repository pattern.
+
+**Key Features:**
+- Implements `DataRepository` abstract interface
+- Multiple distance metrics (cosine, L2, inner product)
+- Rich search capabilities (text, embedding, metadata)
+- Persistent and in-memory storage modes
+
+**Usage:**
+```python
+store = ChromaDBStore(config)
+await store.insert(documents)
+results = await store.search(query="quantum computing", k=10)
+```
+
+**Important Methods:**
+- `insert()`, `update()`, `delete()`: CRUD operations
+- `search()`: Vector similarity search
+- `search_by_metadata()`: Metadata filtering
+- `upsert()`: Insert-or-update convenience
+
+## Data Models
+
+### Document
+```python
+@dataclass
+class Document:
+    id: str                          # Unique identifier
+    content: str                      # Text content
+    metadata: Dict[str, Any]          # Flexible metadata
+    embedding: Optional[List[float]]  # Vector representation
+```
+
+### PageSection
+```python
+@dataclass
+class PageSection:
+    text: str                         # Section text
+    page_num: int                     # Page number
+    bbox: Optional[Tuple[...]]        # Bounding box
+    font_size: Optional[float]        # Font metrics
+    section_type: str                 # Classification
+```
+
+### SearchResult
+```python
+@dataclass
+class SearchResult:
+    document: Document                # Retrieved document
+    distance: float                   # Vector distance
+    score: Optional[float]            # Similarity score
+```
 
 ## Configuration
 
-### Key Settings (via `AppConfig`)
-```yaml
-vector_store:
-  collection_name: "documents"
-  persist_directory: "./chroma_db"
-  embedding_model: "text-embedding-3-small"
+All components use Pydantic-based configuration from `src/config.py`:
 
-text_chunking:
-  strategy: "recursive"
-  chunk_size: 1000
-  chunk_overlap: 200
-  min_chunk_size: 100
+### TextChunkingConfig
+- `strategy`: "recursive" | "semantic" | "token"
+- `chunk_size`: Maximum chunk size
+- `chunk_overlap`: Overlap between chunks
+- `separators`: Hierarchy of split points
 
-llm:
-  embedding:
-    model: "text-embedding-3-small"
-    batch_size: 100
-    dimensions: 1536
-```
+### VectorStoreConfig
+- `provider`: Storage backend (chromadb)
+- `persist_directory`: Disk persistence location
+- `collection_name`: Named collection
+- `distance_metric`: Similarity metric
 
-## Common Tasks
+### EmbeddingConfig
+- `model`: Embedding model name
+- `batch_size`: Processing batch size
+- `embedding_dim`: Vector dimensions
 
-### Processing Multiple PDFs
-```python
-# Batch processing for efficiency
-results = await engine.process_pdf_batch(
-    pdf_paths=["doc1.pdf", "doc2.pdf", "doc3.pdf"],
-    chunk_documents=True,
-    generate_embeddings=True
-)
-```
+## Design Patterns
 
-### Updating Embeddings
-```python
-# Reindex with new embedding model
-count = await engine.reindex_documents(
-    regenerate_embeddings=True
-)
-```
+### 1. Repository Pattern
+`ChromaDBStore` implements `DataRepository` interface for data access abstraction.
 
-### Advanced Search
-```python
-# Search with metadata filtering
-results = engine.search(
-    query_text="neural networks",
-    n_results=5,
-    where={"category": "deep_learning"},
-    where_document={"$contains": "transformer"}
-)
-```
+### 2. Dependency Injection
+`DocumentEmbedder` accepts injected `LLMClient` for provider flexibility.
+
+### 3. Pipeline Architecture
+Components designed as pipeline stages with clear input/output contracts.
+
+### 4. Configuration-Driven
+Extensive use of configuration objects for runtime flexibility.
 
 ## Error Handling
 
-### Common Issues and Solutions
-
-1. **Missing Embeddings**
-   - Check if `generate_embeddings=True` in process_pdf()
-   - Verify LLM client is properly configured
-   - Use `reindex_documents()` to regenerate
-
-2. **PDF Extraction Failures**
-   - Verify PDF is not corrupted
-   - Check file permissions
-   - Review logs for PyMuPDF errors
-
-3. **Chunking Issues**
-   - Adjust chunk_size and overlap for document type
-   - Use semantic strategy for better context preservation
-   - Check min_chunk_size isn't filtering too aggressively
-
-## Performance Optimization
-
-### Batch Processing
-- Always use `process_pdf_batch()` for multiple files
-- Embeddings are generated in batches automatically
-- ChromaDB operations are batched when possible
-
-### Memory Management
-- Use persistent ChromaDB for large datasets
-- Process PDFs in reasonable batch sizes (10-50)
-- Consider chunking strategy impact on total chunks
-
-### Search Performance
-- Use metadata filtering to reduce search space
-- Limit n_results to needed amount
-- Consider using pre-computed embeddings for queries
+- Comprehensive exception handling with structured logging
+- Graceful degradation for missing embeddings
+- Input validation at component boundaries
+- Detailed error messages for debugging
 
 ## Logging
 
-### Log Levels
-- **INFO**: High-level operations (processing complete, search results)
-- **DEBUG**: Detailed operations (chunking stats, embedding counts)
-- **TRACE**: Fine-grained details (individual chunk processing)
-- **WARNING**: Non-critical issues (missing metadata, skipped documents)
-- **ERROR**: Failures requiring attention
+Structured logging at multiple levels:
+- **TRACE**: Detailed debugging information
+- **DEBUG**: Processing flow and statistics
+- **INFO**: High-level operations
+- **WARNING**: Recoverable issues
+- **ERROR**: Operation failures
 
-### Key Log Points
-- PDF extraction: src/storage/pdf_extractor.py:37
-- Chunking process: src/storage/text_chunker.py:182
-- Embedding generation: src/storage/embedder.py:46
-- ChromaDB operations: src/storage/chromadb_store.py:80
+## Performance Considerations
+
+- Batch processing for embeddings and database operations
+- Async/await for concurrent processing
+- Configurable chunk sizes and overlaps
+- Token counting for context awareness
 
 ## Testing Considerations
 
-### Unit Testing
-- Mock LLM client for embedder tests
-- Use small test PDFs for extractor tests
-- Test each chunking strategy separately
-- Verify metadata preservation through pipeline
+When testing storage components:
+1. Mock `LLMClient` for embedding tests
+2. Use in-memory ChromaDB for integration tests
+3. Provide sample PDFs for extraction tests
+4. Verify chunk boundary preservation
+5. Test error handling with malformed inputs
 
-### Integration Testing
-- Test full pipeline with real PDFs
-- Verify search quality with known queries
-- Test batch processing with various file sizes
-- Validate reindexing preserves document integrity
+## Common Use Cases
 
-## Future Enhancements
+### 1. Process a Single PDF
+```python
+extractor = PDFExtractor(config)
+chunker = TextChunker(chunk_config)
+embedder = DocumentEmbedder(llm_client, embed_config)
+store = ChromaDBStore(store_config)
 
-### Potential Improvements
-1. **Multi-modal Support**: Extract and embed images from PDFs
-2. **Incremental Updates**: Update only changed documents
-3. **Custom Extractors**: Support for other document formats
-4. **Caching**: Cache embeddings for frequently accessed documents
-5. **Parallel Processing**: Concurrent PDF extraction and embedding
-6. **Smart Chunking**: ML-based optimal chunk boundary detection
+document = extractor.extract_from_file("paper.pdf")
+chunks = chunker.chunk_document(document)
+embedded = await embedder.embed_documents(chunks)
+await store.insert(embedded)
+```
 
-### Extension Points
-- Custom PDF extraction patterns in `PDFExtractor`
-- New chunking strategies in `TextChunker`
-- Alternative vector stores (implement `DataRepository`)
-- Custom embedding models via LLM client interface
+### 2. Batch Process Multiple PDFs
+```python
+documents = []
+for pdf_path in pdf_files:
+    doc = extractor.extract_from_file(pdf_path)
+    documents.append(doc)
 
-## Debugging Tips
+all_chunks = chunker.chunk_documents(documents)
+embedded = await embedder.embed_documents(all_chunks, batch_size=100)
+await store.insert(embedded)
+```
 
-1. **Enable TRACE logging** for detailed operation flow
-2. **Check document counts** at each pipeline stage
-3. **Verify embeddings** with `document.embedding is not None`
-4. **Monitor ChromaDB** collection size with `get_collection_info()`
-5. **Test search quality** with known document queries
-6. **Review metadata** preservation through pipeline
+### 3. Search and Retrieve
+```python
+results = await store.search(
+    query="machine learning optimization",
+    k=10,
+    metadata_filter={"section_type": "abstract"}
+)
+for result in results:
+    print(f"Score: {result.score}, Content: {result.document.content[:200]}")
+```
+
+## Extension Points
+
+1. **Custom Chunking Strategies**: Extend `TextChunker` with new strategies
+2. **Alternative Vector Stores**: Implement `DataRepository` interface
+3. **Document Processors**: Add pre/post-processing stages
+4. **Metadata Extractors**: Enhance PDF metadata extraction
+5. **Embedding Models**: Support new providers via `LLMClient`
 
 ## Dependencies
 
-### Core Libraries
-- `chromadb`: Vector database
-- `PyMuPDF (fitz)`: PDF extraction
-- `langchain-text-splitters`: Text chunking strategies
-- `tiktoken`: Token counting for model limits
+- **PyMuPDF**: PDF processing
+- **LangChain**: Text splitting utilities
+- **ChromaDB**: Vector database
+- **Pydantic**: Configuration and validation
+- **tiktoken**: Token counting
 
-### Internal Dependencies
-- `src.types.document`: Document data structure
-- `src.types.llm.client`: LLM client interface
-- `src.config`: Configuration management
-- `src.logger`: Logging utilities
+## Important Notes
+
+- Always use dependency injection for testability
+- Preserve document metadata through pipeline stages
+- Log performance metrics for monitoring
+- Handle edge cases (empty documents, missing embeddings)
+- Configure appropriate chunk sizes for your use case
+- Consider memory usage with large batch sizes

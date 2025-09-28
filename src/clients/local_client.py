@@ -2,7 +2,7 @@ from typing import List, Optional
 
 from src.clients.base_client import BaseLLMClient
 from src.logger import get_logger
-from src.types.llm_types import LLMClientConfig, LLMProvider
+from src.config import LLMClientConfig, LLMProvider
 
 logger = get_logger(__name__)
 

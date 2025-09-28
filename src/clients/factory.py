@@ -6,7 +6,8 @@ from src.clients.anthropic_client import AnthropicClient
 from src.clients.base_client import BaseLLMClient
 from src.clients.local_client import LocalLLMClient
 from src.clients.openai_client import OpenAIClient
-from src.types.llm_types import ILLMClient, LLMClientConfig, LLMProvider
+from src.types.llm.client import LLMClient
+from src.config import LLMClientConfig, LLMProvider
 
 
 class LLMClientFactory:
@@ -37,7 +38,7 @@ class LLMClientFactory:
         api_url: Optional[str] = None,
         provider: Optional[LLMProvider] = None,
         config: Optional[LLMClientConfig] = None
-    ) -> ILLMClient:
+    ) -> LLMClient:
         if config:
             return cls._create_from_config(config)
 
@@ -134,10 +135,10 @@ class LLMClientFactory:
         return LLMClientConfig(**config_dict)
 
     @classmethod
-    def _create_from_config(cls, config: LLMClientConfig) -> ILLMClient:
+    def _create_from_config(cls, config: LLMClientConfig) -> LLMClient:
         client_class = cls._client_registry.get(config.provider, BaseLLMClient)
         return client_class(config)
 
     @classmethod
-    def register_client(cls, provider: LLMProvider, client_class: Type[ILLMClient]):
+    def register_client(cls, provider: LLMProvider, client_class: Type[LLMClient]):
         cls._client_registry[provider] = client_class

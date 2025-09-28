@@ -4,7 +4,7 @@ from typing import List, Dict, Any
 from pathlib import Path
 
 from src.types.document import Document
-from src.types.page_section import PageSection
+from src.types.document import PageSection
 from src.logger import get_logger
 
 logger = get_logger(__name__)
