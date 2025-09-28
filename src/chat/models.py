@@ -2,7 +2,7 @@
 
 from datetime import datetime
 from typing import Any, Dict, List, Optional
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, Field
 from enum import Enum
 
 
@@ -73,26 +73,3 @@ class StreamingConversationChunk(BaseModel):
     tokens_used: Optional[Dict[str, int]] = Field(None, description="Token usage (sent in final chunk)")
 
 
-class ConversationHistory(BaseModel):
-    """Conversation history storage model."""
-    model_config = ConfigDict(from_attributes=True)
-
-    conversation_id: str = Field(..., description="Unique conversation identifier")
-    messages: List[ConversationMessage] = Field(default_factory=list, description="Conversation messages")
-    created_at: datetime = Field(default_factory=datetime.utcnow, description="Conversation start time")
-    updated_at: datetime = Field(default_factory=datetime.utcnow, description="Last update time")
-    metadata: Dict[str, Any] = Field(default_factory=dict, description="Additional conversation metadata")
-    total_tokens: int = Field(default=0, description="Total tokens used in conversation")
-
-
-class ConversationSession(BaseModel):
-    """Active conversation session model."""
-    model_config = ConfigDict(from_attributes=True)
-
-    session_id: str = Field(..., description="Session identifier")
-    conversation_id: str = Field(..., description="Associated conversation ID")
-    user_id: Optional[str] = Field(None, description="User identifier")
-    active: bool = Field(default=True, description="Whether session is active")
-    last_activity: datetime = Field(default_factory=datetime.utcnow, description="Last activity timestamp")
-    context_documents: List[str] = Field(default_factory=list, description="Document IDs in context")
-    session_metadata: Dict[str, Any] = Field(default_factory=dict, description="Session-specific metadata")

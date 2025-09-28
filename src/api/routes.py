@@ -2,9 +2,11 @@
 
 import asyncio
 import uuid
-from typing import Annotated, Optional
+from typing import Annotated, Optional, List
 from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, BackgroundTasks
-from fastapi.responses import StreamingResponse
+from datetime import datetime
+from pathlib import Path
+from fastapi.responses import StreamingResponse, FileResponse
 
 from src.api.models import (
     DocumentCreateRequest,
@@ -435,7 +437,7 @@ async def upload_pdf(
     file: UploadFile = File(...),
     pipeline_config: Optional[PipelineConfig] = None
 ):
-    """Upload and process a PDF file."""
+    """Upload and process a PDF file with permanent storage."""
     if not file.filename.endswith('.pdf'):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -445,6 +447,7 @@ async def upload_pdf(
     # Save uploaded file temporarily
     import tempfile
     import os
+    from src.storage.pdf_storage import PDFStorage
 
     with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp_file:
         content = await file.read()
@@ -452,9 +455,23 @@ async def upload_pdf(
         tmp_path = tmp_file.name
 
     try:
-        # Extract text from PDF
-        document = pdf_extractor.extract_from_file(tmp_path)
-        document.metadata["original_filename"] = file.filename
+        # Initialize unified PDF storage
+        pdf_storage = PDFStorage(config.arxiv.pdf_dir if hasattr(config, 'arxiv') else "./data/pdfs")
+
+        # Store PDF permanently with deduplication
+        stored_path, file_hash, is_duplicate = pdf_storage.store_uploaded_pdf(Path(tmp_path), file.filename)
+
+        # Extract text from stored PDF (not temp file)
+        document = pdf_extractor.extract_from_file(stored_path)
+
+        # Add storage metadata
+        document.metadata.update({
+            "original_filename": file.filename,
+            "pdf_path": str(stored_path),
+            "file_hash": file_hash,
+            "is_duplicate": is_duplicate,
+            "stored_at": datetime.utcnow().isoformat()
+        })
 
         # Create document request
         doc_request = DocumentCreateRequest(
@@ -468,11 +485,287 @@ async def upload_pdf(
         service = DocumentService(store, pdf_extractor, chunker, embedder, config)
         result = await service.create_document(doc_request, pipeline if pipeline_config else None)
 
+        # Add PDF URL to response
+        result.metadata["pdf_url"] = f"/api/documents/{result.id}/pdf"
+
         return result
     finally:
         # Clean up temp file
         os.unlink(tmp_path)
 
 
+# Create ArXiv router
+arxiv_router = APIRouter(prefix="/arxiv", tags=["arxiv"])
+
+
+@arxiv_router.post("/fetch", response_model=DocumentResponse, dependencies=[Depends(verify_api_key), Depends(check_rate_limit)])
+async def fetch_arxiv_paper(
+    arxiv_id: str,
+    store: Annotated[ChromaDBStore, Depends(get_chromadb_store)],
+    pipeline: Annotated[Pipeline, Depends(get_default_pipeline)],
+    config: Annotated[AppConfig, Depends(get_app_config)],
+    download_pdf: bool = True,
+    process_paper: bool = True
+):
+    """Fetch a single ArXiv paper by ID and optionally process it through the pipeline."""
+    from src.fetchers.arxiv_fetcher import ArxivFetcher
+    from src.config import ArxivConfig as FetcherArxivConfig
+
+    # Create fetcher with config
+    fetcher_config = FetcherArxivConfig(
+        cache_dir=config.arxiv.cache_dir,
+        pdf_dir=config.arxiv.pdf_dir,
+        rate_limit_delay=config.arxiv.rate_limit_delay,
+        max_results=config.arxiv.max_results,
+        page_size=config.arxiv.page_size,
+        num_retries=config.arxiv.num_retries
+    )
+    fetcher = ArxivFetcher(fetcher_config)
+
+    try:
+        # Fetch the paper
+        doc = await fetcher.fetch_by_id_async(arxiv_id, download_pdf=download_pdf)
+
+        if not doc:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"ArXiv paper {arxiv_id} not found"
+            )
+
+        # Process through pipeline if requested
+        if process_paper and pipeline:
+            doc = await pipeline.process(doc)
+
+        # Store in vector database
+        if store:
+            await store.add_document(doc)
+
+        # Add PDF URL if PDF was downloaded
+        if doc.metadata.get("pdf_path"):
+            doc.metadata["pdf_url"] = f"/api/documents/{doc.id}/pdf"
+
+        return DocumentResponse(
+            id=doc.id,
+            content=doc.content[:500] + "..." if len(doc.content) > 500 else doc.content,
+            metadata=doc.metadata,
+            created_at=datetime.utcnow().isoformat(),
+            updated_at=datetime.utcnow().isoformat()
+        )
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to fetch ArXiv paper {arxiv_id}: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(e)
+        )
+
+
+@arxiv_router.post("/search", response_model=DocumentListResponse, dependencies=[Depends(check_rate_limit)])
+async def search_arxiv_papers(
+    query: str,
+    store: Annotated[ChromaDBStore, Depends(get_chromadb_store)],
+    pipeline: Annotated[Pipeline, Depends(get_default_pipeline)],
+    config: Annotated[AppConfig, Depends(get_app_config)],
+    max_results: int = Query(default=10, le=100),
+    download_pdfs: bool = False,
+    process_papers: bool = False
+):
+    """Search ArXiv for papers and optionally download/process them."""
+    from src.fetchers.arxiv_fetcher import ArxivFetcher
+    from src.config import ArxivConfig as FetcherArxivConfig
+
+    # Create fetcher with config
+    fetcher_config = FetcherArxivConfig(
+        cache_dir=config.arxiv.cache_dir,
+        pdf_dir=config.arxiv.pdf_dir,
+        rate_limit_delay=config.arxiv.rate_limit_delay,
+        max_results=config.arxiv.max_results,
+        page_size=config.arxiv.page_size,
+        num_retries=config.arxiv.num_retries
+    )
+    fetcher = ArxivFetcher(fetcher_config)
+
+    try:
+        # Search papers
+        docs = await fetcher.search_async(
+            query=query,
+            max_results=max_results,
+            download_pdfs=download_pdfs
+        )
+
+        if not docs:
+            return DocumentListResponse(
+                documents=[],
+                total=0,
+                page=1,
+                page_size=max_results
+            )
+
+        # Process through pipeline if requested
+        if process_papers and pipeline:
+            processed_docs = []
+            for doc in docs:
+                try:
+                    processed_doc = await pipeline.process(doc)
+                    processed_docs.append(processed_doc)
+                except Exception as e:
+                    logger.warning(f"Failed to process paper {doc.arxiv_id}: {e}")
+                    processed_docs.append(doc)
+            docs = processed_docs
+
+        # Store in vector database if requested
+        if process_papers and store:
+            for doc in docs:
+                try:
+                    await store.add_document(doc)
+                except Exception as e:
+                    logger.warning(f"Failed to store paper {doc.arxiv_id}: {e}")
+
+        # Convert to response format
+        doc_responses = [
+            DocumentResponse(
+                id=doc.id,
+                content=doc.content[:500] + "..." if len(doc.content) > 500 else doc.content,
+                metadata=doc.metadata,
+                created_at=datetime.utcnow().isoformat(),
+                updated_at=datetime.utcnow().isoformat()
+            )
+            for doc in docs
+        ]
+
+        return DocumentListResponse(
+            documents=doc_responses,
+            total=len(docs),
+            page=1,
+            page_size=max_results
+        )
+
+    except Exception as e:
+        logger.error(f"ArXiv search failed for query '{query}': {e}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(e)
+        )
+
+
+@arxiv_router.post("/batch", response_model=BatchDocumentResponse, dependencies=[Depends(verify_api_key), Depends(check_rate_limit)])
+async def fetch_arxiv_batch(
+    arxiv_ids: List[str],
+    store: Annotated[ChromaDBStore, Depends(get_chromadb_store)],
+    pipeline: Annotated[Pipeline, Depends(get_default_pipeline)],
+    config: Annotated[AppConfig, Depends(get_app_config)],
+    download_pdfs: bool = True,
+    process_papers: bool = True
+):
+    """Fetch multiple ArXiv papers by their IDs."""
+    from src.fetchers.arxiv_fetcher import ArxivFetcher
+    from src.config import ArxivConfig as FetcherArxivConfig
+
+    # Create fetcher with config
+    fetcher_config = FetcherArxivConfig(
+        cache_dir=config.arxiv.cache_dir,
+        pdf_dir=config.arxiv.pdf_dir,
+        rate_limit_delay=config.arxiv.rate_limit_delay,
+        max_results=config.arxiv.max_results,
+        page_size=config.arxiv.page_size,
+        num_retries=config.arxiv.num_retries
+    )
+    fetcher = ArxivFetcher(fetcher_config)
+
+    success_ids = []
+    failed_ids = []
+    errors = {}
+
+    try:
+        # Fetch all papers
+        docs = await fetcher.fetch_batch_async(arxiv_ids, download_pdfs=download_pdfs)
+
+        # Track which ones succeeded
+        fetched_ids = {doc.arxiv_id for doc in docs}
+        failed_ids = [aid for aid in arxiv_ids if aid not in fetched_ids]
+
+        # Process through pipeline if requested
+        if process_papers and pipeline:
+            processed_docs = []
+            for doc in docs:
+                try:
+                    processed_doc = await pipeline.process(doc)
+                    processed_docs.append(processed_doc)
+                    success_ids.append(doc.arxiv_id)
+                except Exception as e:
+                    logger.warning(f"Failed to process paper {doc.arxiv_id}: {e}")
+                    errors[doc.arxiv_id] = str(e)
+                    failed_ids.append(doc.arxiv_id)
+        else:
+            success_ids = [doc.arxiv_id for doc in docs]
+            processed_docs = docs
+
+        # Store in vector database
+        if store and processed_docs:
+            for doc in processed_docs:
+                try:
+                    await store.add_document(doc)
+                except Exception as e:
+                    logger.warning(f"Failed to store paper {doc.arxiv_id}: {e}")
+
+        return BatchDocumentResponse(
+            success_count=len(success_ids),
+            failed_count=len(failed_ids),
+            success_ids=success_ids,
+            failed_ids=failed_ids,
+            errors=errors if errors else None
+        )
+
+    except Exception as e:
+        logger.error(f"Batch ArXiv fetch failed: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(e)
+        )
+
+
+# PDF retrieval endpoint
+@document_router.get("/{document_id}/pdf")
+async def get_document_pdf(
+    document_id: str,
+    store: Annotated[ChromaDBStore, Depends(get_chromadb_store)]
+):
+    """Retrieve the PDF file for a document."""
+    document = store.get(document_id)
+
+    if not document:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Document {document_id} not found"
+        )
+
+    pdf_path = document.metadata.get("pdf_path")
+    if not pdf_path:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No PDF associated with document {document_id}"
+        )
+
+    pdf_file = Path(pdf_path)
+    if not pdf_file.exists():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"PDF file not found for document {document_id}"
+        )
+
+    # Return PDF file with appropriate headers
+    filename = document.metadata.get("original_filename", f"{document_id}.pdf")
+    return FileResponse(
+        path=str(pdf_file),
+        media_type="application/pdf",
+        filename=filename,
+        headers={
+            "Content-Disposition": f'inline; filename="{filename}"'
+        }
+    )
+
+
 # Export all routers
-routers = [health_router, document_router, search_router, chat_router]
+routers = [health_router, document_router, search_router, chat_router, arxiv_router]

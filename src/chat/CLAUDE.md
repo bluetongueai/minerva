@@ -4,7 +4,7 @@ This document provides guidance for working with the chat module in the ArXiv RA
 
 ## Module Overview
 
-The chat module implements conversational RAG (Retrieval-Augmented Generation) functionality, enabling interactive Q&A sessions with indexed academic papers. It bridges the vector store, LLM clients, and API endpoints to provide context-aware conversational experiences.
+The chat module implements stateless conversational RAG (Retrieval-Augmented Generation) functionality, enabling interactive Q&A sessions with indexed academic papers. It bridges the vector store, LLM clients, and API endpoints to provide context-aware conversational experiences. The system is completely stateless - conversation history must be provided by the client with each request.
 
 ## Architecture
 
@@ -32,7 +32,7 @@ Intelligent context window management:
 #### 3. Data Models (`models.py`)
 Pydantic models defining the conversation interface:
 - **ConversationMessage**: Individual message with role and content
-- **ConversationRequest**: Chat request with history and parameters
+- **ConversationRequest**: Chat request with complete conversation history and parameters (stateless - client must send full history)
 - **SourceDocument**: Retrieved document reference with relevance score
 - **ConversationResponse**: Complete response with sources and token stats
 - **StreamingConversationChunk**: Incremental response for streaming
@@ -51,6 +51,13 @@ User Query → ConversationService
 ```
 
 ## Key Features
+
+### Stateless Architecture
+The conversation system is completely stateless:
+- No server-side conversation persistence
+- Client must send complete conversation history with each request
+- Each request is independent - no session tracking
+- Simplifies scaling and deployment
 
 ### 1. Multi-Mode Chat Operations
 
@@ -194,12 +201,11 @@ async for chunk in service.chat_with_streaming(request):
 ## Future Enhancements
 
 ### Potential Improvements
-1. **Conversation persistence**: Store/retrieve chat history
-2. **Multi-turn context**: Maintain context across turns
-3. **Semantic caching**: Cache similar query results
-4. **Hybrid search**: Combine vector + keyword retrieval
-5. **Citation formatting**: Enhanced source referencing
-6. **User sessions**: Track conversation sessions
+1. **Semantic caching**: Cache similar query results
+2. **Hybrid search**: Combine vector + keyword retrieval
+3. **Citation formatting**: Enhanced source referencing
+4. **Optional conversation persistence**: Add optional server-side history storage
+5. **Session management**: Optional session tracking for stateful mode
 
 ### Extension Points
 - Custom prompt templates

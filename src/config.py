@@ -44,17 +44,6 @@ class LLMProvider(str, Enum):
     OPENAI_COMPATIBLE = "openai_compatible"
 
 
-class DatabaseConfig(BaseModel):
-    """Database configuration settings."""
-
-    host: str = Field(default="localhost", description="Database host")
-    port: int = Field(default=5432, description="Database port")
-    name: str = Field(default="arxiv_rag", description="Database name")
-    user: Optional[str] = Field(default=None, description="Database user")
-    password: Optional[str] = Field(default=None, description="Database password")
-    connection_timeout: int = Field(default=30, description="Connection timeout in seconds")
-
-
 class TextChunkingConfig(BaseModel):
     """Text chunking configuration settings."""
 
@@ -171,6 +160,17 @@ class ProcessingConfig(BaseModel):
     cache_directory: str = Field(default="./data/cache", description="Cache directory for processed documents")
 
 
+class ArxivConfig(BaseModel):
+    """ArXiv fetcher configuration."""
+
+    cache_dir: str = Field(default="./data/arxiv_cache", description="Cache directory for ArXiv data")
+    pdf_dir: str = Field(default="./data/pdfs", description="Directory to store downloaded PDFs")
+    rate_limit_delay: float = Field(default=3.0, description="Delay between ArXiv API requests in seconds")
+    max_results: int = Field(default=100, description="Maximum results for search queries")
+    page_size: int = Field(default=50, description="Page size for API requests")
+    num_retries: int = Field(default=5, description="Number of retries for failed requests")
+
+
 class APIConfig(BaseModel):
     """API server configuration."""
 
@@ -204,11 +204,11 @@ class AppConfig(BaseModel):
     data_directory: str = Field(default="./data", description="Main data directory")
 
     # Sub-configurations
-    database: DatabaseConfig = Field(default_factory=DatabaseConfig)
     vector_store: VectorStoreConfig = Field(default_factory=VectorStoreConfig)
     text_chunking: TextChunkingConfig = Field(default_factory=TextChunkingConfig)
     llm: LLMConfig = Field(default_factory=LLMConfig)
     processing: ProcessingConfig = Field(default_factory=ProcessingConfig)
+    arxiv: ArxivConfig = Field(default_factory=ArxivConfig)
     api: APIConfig = Field(default_factory=APIConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
 
@@ -446,11 +446,6 @@ def create_default_config_file(path: str = "./config.json"):
         "app_name": "ArXiv RAG Processor",
         "environment": "development",
         "debug": False,
-        "database": {
-            "host": "localhost",
-            "port": 5432,
-            "name": "arxiv_rag"
-        },
         "vector_store": {
             "provider": "chromadb",
             "collection_name": "arxiv_papers"
@@ -490,7 +485,6 @@ def create_default_config_file(path: str = "./config.json"):
 # Export configuration classes for external use
 __all__ = [
     "AppConfig",
-    "DatabaseConfig",
     "VectorStoreConfig",
     "TextChunkingConfig",
     "LLMConfig",

@@ -27,6 +27,15 @@ uv run ruff check --fix .  # Auto-fix issues
 
 # Type checking
 uv run mypy .
+
+# Run individual test (when tests exist)
+uv run pytest path/to/test_file.py::test_function
+
+# Run tests with coverage
+uv run pytest --cov=src --cov-report=html
+
+# Run tests for specific module
+uv run pytest tests/storage/ -v
 ```
 
 ## Architecture
@@ -43,6 +52,11 @@ PDF → PDFExtractor → TextChunker → DocumentEmbedder → ChromaDBStore → 
 Documents → ReferenceExtraction → CodeExtraction → DatasetExtraction → Storage
 ```
 
+### 3. Fetching Pipeline (ArXiv Integration)
+```
+ArXiv API → FetchArxivStage → PDF Download → PDFStorage → Pipeline Processing
+```
+
 ### Core Components
 
 #### Storage Module (`src/storage/`)
@@ -51,10 +65,17 @@ Documents → ReferenceExtraction → CodeExtraction → DatasetExtraction → S
 - **DocumentEmbedder**: Generates embeddings via multiple LLM providers
 - **ChromaDBStore**: Manages vector storage and retrieval
 
+#### Fetchers Module (`src/fetchers/`)
+- **ArxivFetcher**: Downloads papers from ArXiv API
+- Supports search by ID, author, title, category, keywords
+- Automatic PDF download and caching
+- Rate limiting and retry logic
+
 #### Pipeline System (`src/pipeline/`)
 - **Pipeline**: Orchestrates sequential processing stages
 - **PipelineStage**: Base class for processing stages
 - **PipelineBuilder**: Fluent builder for pipeline construction
+- **FetchArxivStage**: Downloads papers from ArXiv with PDF storage
 - Specialized stages for extracting references, code links, and datasets
 
 #### LLM Clients (`src/clients/`)
@@ -71,11 +92,12 @@ Documents → ReferenceExtraction → CodeExtraction → DatasetExtraction → S
 
 ### Data Flow
 
-1. PDFs are stored in `data/pdfs/`
-2. Processed documents cached in `data/processed/`
-3. ChromaDB persists embeddings (configurable location)
-4. Pipeline stages enrich documents with metadata
-5. API endpoints expose functionality to clients
+1. ArXiv papers can be fetched directly via API or PDFs uploaded manually
+2. Fetched/uploaded PDFs are stored in `data/pdfs/`
+3. Processed documents cached in `data/processed/`
+4. ChromaDB persists embeddings (configurable location)
+5. Pipeline stages enrich documents with metadata
+6. API endpoints expose functionality to clients
 
 ## Key Design Patterns
 
@@ -85,6 +107,7 @@ Documents → ReferenceExtraction → CodeExtraction → DatasetExtraction → S
 4. **Configuration-Driven**: Extensive use of config objects for flexibility
 5. **Async-First**: All processing stages support async operations
 6. **Factory Pattern**: LLM client creation and provider detection
+7. **Fetcher Pattern**: Dedicated fetcher classes for external data sources (ArxivFetcher)
 
 ## Important Implementation Notes
 
@@ -94,9 +117,11 @@ Documents → ReferenceExtraction → CodeExtraction → DatasetExtraction → S
 - Pipeline system has detailed documentation in `src/pipeline/CLAUDE.md`
 - API module has documentation in `src/api/CLAUDE.md`
 - Clients module has documentation in `src/clients/CLAUDE.md`
+- Chat module has documentation in `src/chat/CLAUDE.md`
 - Batch processing is implemented for efficiency with large document sets
 - Multiple chunking strategies can be configured based on use case
 - ChromaDB is used as the vector database with metadata filtering support
+- PDFStorage provides unified storage for all PDFs in `data/pdfs/`
 
 ## Document Types
 
@@ -113,6 +138,7 @@ Documents → ReferenceExtraction → CodeExtraction → DatasetExtraction → S
 - `code_links`: Extracted code repositories
 - `dataset_links`: Referenced datasets
 - `references`: Bibliographic citations
+- `pdf_path`: Local path to downloaded PDF (when fetched)
 
 ## Configuration Structure
 
@@ -122,6 +148,7 @@ Key configuration areas:
 - **EmbeddingConfig**: Model selection, batch sizes
 - **LLMClientConfig**: Provider credentials and endpoints
 - **APIConfig**: Server settings, CORS, authentication
+- **ArxivConfig**: ArXiv fetcher settings, cache directories, rate limits
 
 Configuration loads from (in precedence order):
 1. Environment variables (highest)
@@ -135,6 +162,11 @@ Configuration loads from (in precedence order):
 - `GET /documents`: List all documents
 - `GET /documents/{id}`: Get specific document
 - `DELETE /documents/{id}`: Delete document
+
+### ArXiv Integration
+- `POST /arxiv/fetch`: Fetch single paper by ArXiv ID
+- `POST /arxiv/search`: Search and fetch papers from ArXiv
+- `POST /arxiv/batch`: Batch fetch multiple papers by IDs
 
 ### Search & Retrieval
 - `POST /search`: Semantic search across documents
@@ -156,18 +188,8 @@ Configuration loads from (in precedence order):
 - Logging infrastructure with request tracking
 - FastAPI server with full middleware stack
 - API endpoints for document management, search, and chat
-
-### To Be Implemented
-- Test coverage for all modules
-- WebSocket support for streaming chat
-- API client SDK
-- Full authentication and authorization
-
-## Testing Strategy
-
-When writing tests:
-- Mock LLM clients for embedding tests
-- Use in-memory ChromaDB for integration tests
-- Test async operations with pytest-asyncio
-- Verify pipeline stage isolation
-- Test configuration loading and validation
+- ArXiv paper fetching via official `arxiv` Python library
+- Automatic PDF download and caching from ArXiv
+- Pipeline stage for fetching papers (`FetchArxivStage`)
+- PDFStorage for unified PDF management
+- Stateless conversational chat system (client manages history)

@@ -47,7 +47,8 @@ Implements all API endpoints organized into routers:
 - `DELETE /api/documents/{id}` - Delete document
 - `GET /api/documents/` - List documents with pagination
 - `POST /api/documents/batch` - Batch create multiple documents
-- `POST /api/documents/upload` - Upload and process PDF file
+- `POST /api/documents/upload` - Upload and process PDF file with permanent storage
+- `GET /api/documents/{id}/pdf` - Retrieve stored PDF file for rendering
 
 **Search Router** (`/api/search`)
 - `POST /api/search/` - Vector similarity search
@@ -219,13 +220,16 @@ Controlled via `PipelineConfig` in requests.
 
 ## Conversation/Chat System
 
-The chat endpoints implement RAG (Retrieval-Augmented Generation):
+The chat endpoints implement stateless RAG (Retrieval-Augmented Generation). Each request must include the complete conversation history as the system does not maintain any server-side state:
 
-1. **Query Processing** - Extract user intent from messages
-2. **Context Retrieval** - Find relevant documents via vector search
-3. **Context Building** - Construct token-budgeted context window
-4. **LLM Completion** - Generate response with context
-5. **Source Attribution** - Track and return source documents
+1. **Stateless Operation** - Client sends complete conversation history with each request
+2. **Query Processing** - Extract user intent from the last message
+3. **Context Retrieval** - Find relevant documents via vector search
+4. **Context Building** - Construct token-budgeted context window
+5. **LLM Completion** - Generate response with context and history
+6. **Source Attribution** - Track and return source documents
+
+**Important**: The system is completely stateless. There is no server-side conversation tracking, session management, or history persistence. Clients are responsible for maintaining conversation history and sending it with each request.
 
 ### Token Management
 - Automatic token counting for context budget
@@ -330,13 +334,39 @@ External packages required:
 - `tiktoken` - Token counting
 - Project modules: storage, pipeline, types, config
 
+## PDF Storage System
+
+The API now includes a unified PDF storage system (`PDFStorage`) that:
+
+1. **Permanent Storage**: All PDFs (uploaded and ArXiv) are stored permanently in organized subdirectories
+2. **Deduplication**: SHA256 hashing prevents duplicate storage of identical PDFs
+3. **Unified Access**: Single endpoint (`/api/documents/{id}/pdf`) for retrieving any stored PDF
+4. **Metadata Tracking**: File hashes, paths, and original filenames preserved in document metadata
+
+### Storage Organization
+```
+data/pdfs/
+├── arxiv/        # ArXiv papers with sanitized IDs
+├── uploads/      # Manually uploaded PDFs with timestamps
+└── .hash_map.json  # Content hash to path mapping for deduplication
+```
+
+### Key Features
+- Uploaded PDFs are now permanently stored (previously deleted after processing)
+- ArXiv PDFs use consistent storage location with deduplication
+- Content-based deduplication using SHA256 hashes
+- PDF retrieval endpoint for UI rendering with proper headers
+- Versioning support for ArXiv papers with same ID but different content
+
 ## Important Notes
 
-1. **PDF Upload**: Temporarily saves files to disk during processing
-2. **Rate Limiting**: In-memory only, resets on restart
-3. **Database Sessions**: Placeholder for future SQL support
-4. **Streaming**: Response streaming not yet implemented
-5. **WebSockets**: Not currently supported but considered for chat
+1. **PDF Upload**: Files are permanently stored in `data/pdfs/uploads/` with deduplication
+2. **ArXiv Storage**: Papers stored in `data/pdfs/arxiv/` with content-based deduplication
+3. **PDF Retrieval**: Documents with PDFs have a `pdf_url` in metadata for UI access
+4. **Rate Limiting**: In-memory only, resets on restart
+5. **Database Sessions**: Placeholder for future SQL support
+6. **Streaming**: Response streaming not yet implemented
+7. **WebSockets**: Not currently supported but considered for chat
 
 ## Debugging Tips
 
