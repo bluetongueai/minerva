@@ -7,14 +7,14 @@ from urllib.parse import urlparse
 from src.types.pipeline.stage import PipelineStage
 from src.types.pipeline.context import PipelineContext
 from src.types.document import Document
-from src.types.documents.paper import ArxivDocument, DatasetLink
+from src.types.documents.paper import Paper, DatasetLink
 from src.logger import get_logger
 
 logger = get_logger(__name__)
 
 
 class DatasetExtractionStage(PipelineStage):
-    """Stage that extracts dataset references from ArXiv papers."""
+    """Stage that extracts dataset references from papers."""
 
     # Common dataset repositories and platforms
     DATASET_PLATFORMS = {
@@ -143,8 +143,8 @@ class DatasetExtractionStage(PipelineStage):
         total_datasets_found = 0
 
         for doc in documents:
-            if not isinstance(doc, ArxivDocument):
-                logger.warning(f"Skipping non-ArxivDocument: {type(doc).__name__}")
+            if not isinstance(doc, Paper):
+                logger.warning(f"Skipping non-Paper: {type(doc).__name__}")
                 processed_docs.append(doc)
                 continue
 
@@ -192,12 +192,12 @@ class DatasetExtractionStage(PipelineStage):
 
         return processed_docs
 
-    async def _extract_datasets(self, doc: ArxivDocument) -> List[DatasetLink]:
+    async def _extract_datasets(self, doc: Paper) -> List[DatasetLink]:
         """
         Extract dataset references from a document.
 
         Args:
-            doc: ArxivDocument to analyze
+            doc: Paper to analyze
 
         Returns:
             List of extracted DatasetLink objects

@@ -108,8 +108,8 @@ class RelatedWork:
 
 
 @dataclass
-class ArxivOverviewDocument(Document):
-    """High-level overview document for ArXiv papers with structured metadata."""
+class PaperOverview(Document):
+    """High-level overview document for papers with structured metadata."""
 
     # Basic Paper Information
     arxiv_id: Optional[str] = None
@@ -226,7 +226,7 @@ class ArxivOverviewDocument(Document):
         return base_dict
 
     @classmethod
-    def from_dict(cls, data: Dict[str, Any]) -> "ArxivOverviewDocument":
+    def from_dict(cls, data: Dict[str, Any]) -> "PaperOverview":
         """Create overview document from dictionary."""
         metadata = data.get("metadata", {})
 

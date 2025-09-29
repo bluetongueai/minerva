@@ -1,6 +1,6 @@
 # CLAUDE.md - Chat Module Documentation
 
-This document provides guidance for working with the chat module in the ArXiv RAG processor.
+This document provides guidance for working with the chat module in the Minerva.
 
 ## Module Overview
 

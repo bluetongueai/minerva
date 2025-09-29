@@ -1,6 +1,7 @@
 """FastAPI application main module."""
 
 import logging
+import warnings
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -13,20 +14,33 @@ from src.api.models import ErrorResponse
 from src.config import get_config
 from src.logger import get_logger
 
+# Suppress multiprocessing resource tracker warnings from uvicorn's watchfiles in dev
+warnings.filterwarnings("ignore", message=".*resource_tracker.*leaked semaphore.*")
+
 logger = get_logger(__name__)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Manage application lifecycle."""
-    logger.info("Starting ArXiv RAG Processor API")
+    logger.info("Starting Minerva API")
     config = get_config()
     logger.info(f"Environment: {config.environment}")
     logger.info(f"API running on {config.api.host}:{config.api.port}")
 
     yield
 
-    logger.info("Shutting down ArXiv RAG Processor API")
+    logger.info("Shutting down Minerva API")
+
+    # Clean up ChromaDB resources to prevent semaphore leaks
+    try:
+        from src.api.dependencies import get_chromadb_store
+        # Access the cached singleton if it exists
+        if get_chromadb_store.cache_info().currsize > 0:
+            store = get_chromadb_store.__wrapped__()
+            store.close()
+    except Exception as e:
+        logger.warning(f"Error during ChromaDB cleanup: {e}")
 
 
 def create_app() -> FastAPI:
@@ -34,7 +48,7 @@ def create_app() -> FastAPI:
     config = get_config()
 
     app = FastAPI(
-        title="ArXiv RAG Processor API",
+        title="Minerva API",
         description="REST API for document storage, management, and conversational RAG",
         version="1.0.0",
         lifespan=lifespan,
@@ -99,7 +113,7 @@ def create_app() -> FastAPI:
     async def root():
         """Root endpoint with API information."""
         return {
-            "name": "ArXiv RAG Processor API",
+            "name": "Minerva API",
             "version": "1.0.0",
             "description": "REST API for document storage and conversational RAG",
             "documentation": {
@@ -110,7 +124,6 @@ def create_app() -> FastAPI:
             "endpoints": {
                 "health": "/api/health",
                 "documents": "/api/documents",
-                "search": "/api/search",
                 "chat": "/api/chat"
             }
         }
@@ -118,7 +131,6 @@ def create_app() -> FastAPI:
     return app
 
 
-# Create application instance
 app = create_app()
 
 
@@ -156,7 +168,3 @@ def main():
         reload=config.api.reload,
         log_config=log_config
     )
-
-
-if __name__ == "__main__":
-    main()

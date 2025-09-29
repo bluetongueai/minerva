@@ -69,7 +69,9 @@ class ChromaDBStore(DataRepository):
                 embedding_function=self.embedding_function
             )
             logger.info(f"Using existing collection '{collection_name}'")
-        except ValueError:
+        except Exception as e:
+            # Catch both ValueError and NotFoundError
+            logger.info(f"Collection '{collection_name}' not found, creating new one")
             self.collection = self.client.create_collection(
                 name=collection_name,
                 embedding_function=self.embedding_function,
@@ -396,3 +398,25 @@ class ChromaDBStore(DataRepository):
         }
         logger.debug(f"Collection info: {info}")
         return info
+
+    def close(self) -> None:
+        """
+        Close ChromaDB client and cleanup resources.
+
+        This method should be called during application shutdown to prevent
+        multiprocessing semaphore leaks.
+        """
+        try:
+            logger.debug(f"Closing ChromaDB store for collection '{self.collection_name}'")
+
+            # Clear references to allow garbage collection
+            if hasattr(self, 'collection'):
+                del self.collection
+
+            # Clear client reference
+            if hasattr(self, 'client'):
+                del self.client
+
+            logger.info("ChromaDB store closed successfully")
+        except Exception as e:
+            logger.warning(f"Error during ChromaDB store cleanup: {e}")

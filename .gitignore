@@ -9,5 +9,11 @@ wheels/
 # Virtual environments
 .venv
 
+# Config
+config.json
+
 # Log files
 app.log
+
+# Temp stuff
+tmp/

@@ -7,6 +7,7 @@ from src.storage.embedder import DocumentEmbedder
 from src.types.llm.client import LLMClient
 from src.types.llm.message import Message
 from src.config import AppConfig, CompletionConfig
+from src.chat.prompt import Prompt
 from src.chat.models import (
     ConversationRequest,
     ConversationRole,
@@ -33,6 +34,8 @@ class ConversationService:
         self.embedder = embedder
         self.config = config
         self.context_builder = ContextBuilder()
+        self.base_prompt = Prompt.load("src/prompts/base_prompt.txt")
+        self.overview_prompt = Prompt.load("src/prompts/overview_prompt.txt")
 
     async def _retrieve_context(
         self,
@@ -131,17 +134,7 @@ class ConversationService:
         # Prepare messages for LLM
         llm_messages = []
 
-        # System message with context
-        system_prompt = f"""You are a helpful AI assistant with access to a knowledge base of academic papers and documents.
-
-Use the following context from the knowledge base to answer questions. If the context doesn't contain relevant information, say so.
-
-Context from knowledge base:
-{context}
-
-Always cite the source number [Source N] when using information from the context."""
-
-        llm_messages.append(Message(role="system", content=system_prompt))
+        llm_messages.append(Message(role="system", content=self.base_prompt.format(context=context)))
 
         # Add conversation history
         for msg in request.messages:
@@ -161,9 +154,9 @@ Always cite the source number [Source N] when using information from the context
 
         # Prepare token usage stats
         token_stats = {
-            "prompt_tokens": response.usage.prompt_tokens if response.usage else 0,
-            "completion_tokens": response.usage.completion_tokens if response.usage else 0,
-            "total_tokens": response.usage.total_tokens if response.usage else 0,
+            "prompt_tokens": response.usage.get("prompt_tokens", 0) if response.usage else 0,
+            "completion_tokens": response.usage.get("completion_tokens", 0) if response.usage else 0,
+            "total_tokens": response.usage.get("total_tokens", 0) if response.usage else 0,
             "context_tokens": self.context_builder.count_tokens(context)
         }
 
@@ -215,17 +208,7 @@ Always cite the source number [Source N] when using information from the context
         # Prepare messages for LLM
         llm_messages = []
 
-        # System message with context
-        system_prompt = f"""You are a helpful AI assistant with access to a knowledge base of academic papers and documents.
-
-Use the following context from the knowledge base to answer questions. If the context doesn't contain relevant information, say so.
-
-Context from knowledge base:
-{context}
-
-Always cite the source number [Source N] when using information from the context."""
-
-        llm_messages.append(Message(role="system", content=system_prompt))
+        llm_messages.append(Message(role="system", content=self.base_prompt.format(context=context)))
 
         # Add conversation history
         for msg in request.messages:

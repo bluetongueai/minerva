@@ -5,7 +5,7 @@ from typing import List, Optional, Dict, Any
 from src.types.pipeline.stage import PipelineStage
 from src.types.pipeline.context import PipelineContext
 from src.types.document import Document
-from src.types.documents.paper import Reference, ArxivDocument
+from src.types.documents.paper import Reference, Paper
 from src.logger import get_logger
 
 logger = get_logger(__name__)
@@ -51,14 +51,14 @@ class ReferenceExtractionStage(PipelineStage):
 
     async def process(
         self,
-        documents: List[ArxivDocument],
+        documents: List[Paper],
         context: Optional[PipelineContext] = None
-    ) -> List[ArxivDocument]:
+    ) -> List[Paper]:
         """
         Process documents to extract references.
 
         Args:
-            documents: List of ArxivDocuments to process
+            documents: List of Papers to process
             context: Optional pipeline context
 
         Returns:

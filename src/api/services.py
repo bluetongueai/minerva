@@ -12,8 +12,9 @@ from src.storage.embedder import DocumentEmbedder
 from src.pipeline.pipeline import Pipeline
 from src.pipeline.builder import PipelineBuilder
 from src.types.document import Document
-from src.types.documents.paper import ArxivDocument
+from src.types.documents.paper import Paper
 from src.types.pipeline.context import PipelineContext
+from src.types.llm.client import LLMClient
 from src.config import AppConfig
 from src.api.models import (
     DocumentCreateRequest,
@@ -38,13 +39,15 @@ class DocumentService:
         pdf_extractor: PDFExtractor,
         chunker: TextChunker,
         embedder: DocumentEmbedder,
-        config: AppConfig
+        config: AppConfig,
+        llm_client: Optional['LLMClient'] = None
     ):
         self.store = store
         self.pdf_extractor = pdf_extractor
         self.chunker = chunker
         self.embedder = embedder
         self.config = config
+        self.llm_client = llm_client
 
     async def create_document(
         self,
@@ -54,33 +57,36 @@ class DocumentService:
         """Create a new document with optional pipeline processing."""
         logger.info(f"Creating document with title: {request.title}")
 
-        # Create base document
+        # Create base document - all documents are stored the same way
+        # Paper-specific fields go into metadata
+        metadata = {
+            **request.metadata,
+            "title": request.title,
+            "source": request.source.value,
+            "created_at": datetime.utcnow().isoformat()
+        }
+
+        # Add arxiv-specific metadata if provided
         if request.arxiv_id:
-            document = ArxivDocument(
-                id=str(uuid.uuid4()),
-                content=request.content,
-                metadata=request.metadata,
-                arxiv_id=request.arxiv_id,
-                title=request.title,
-                authors=request.authors or [],
-                categories=request.categories or []
-            )
-        else:
-            document = Document(
-                id=str(uuid.uuid4()),
-                content=request.content,
-                metadata={
-                    **request.metadata,
-                    "title": request.title,
-                    "source": request.source.value,
-                    "created_at": datetime.utcnow().isoformat()
-                }
-            )
+            metadata["arxiv_id"] = request.arxiv_id
+        if request.authors:
+            metadata["authors"] = request.authors
+        if request.categories:
+            metadata["categories"] = request.categories
+
+        document = Document(
+            id=str(uuid.uuid4()),
+            content=request.content,
+            metadata=metadata
+        )
 
         # Process through pipeline if configured
         if pipeline and request.pipeline_config:
             logger.debug(f"Processing document through pipeline")
             context = PipelineContext()
+            # Inject LLM client into context for AnalyzeStage
+            if self.llm_client:
+                context.metadata['llm_client'] = self.llm_client
             processed_docs = await pipeline.execute([document], context)
 
             if processed_docs:

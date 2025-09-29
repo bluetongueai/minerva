@@ -11,7 +11,7 @@ from datetime import datetime
 import arxiv
 from loguru import logger
 
-from src.types.documents.paper import ArxivDocument
+from src.types.documents.paper import Paper
 from src.storage.pdf_storage import PDFStorage
 
 
@@ -48,7 +48,7 @@ class ArxivFetcher:
 
         logger.info(f"ArxivFetcher initialized with unified storage at {self.config.pdf_dir}")
 
-    def fetch_by_id(self, arxiv_id: str, download_pdf: bool = True) -> Optional[ArxivDocument]:
+    def fetch_by_id(self, arxiv_id: str, download_pdf: bool = True) -> Optional[Paper]:
         """
         Fetch a single paper by ArXiv ID.
 
@@ -57,7 +57,7 @@ class ArxivFetcher:
             download_pdf: Whether to download the PDF file
 
         Returns:
-            ArxivDocument with metadata and optional PDF path
+            Paper with metadata and optional PDF path
         """
         try:
             # Normalize ID (remove "arxiv:" prefix if present)
@@ -75,7 +75,7 @@ class ArxivFetcher:
                 logger.warning(f"No paper found with ID: {arxiv_id}")
                 return None
 
-            # Convert to ArxivDocument
+            # Convert to Paper
             doc = self._paper_to_document(paper)
 
             # Download PDF if requested
@@ -91,7 +91,7 @@ class ArxivFetcher:
             logger.error(f"Error fetching paper {arxiv_id}: {e}")
             return None
 
-    def fetch_batch(self, arxiv_ids: List[str], download_pdfs: bool = True) -> List[ArxivDocument]:
+    def fetch_batch(self, arxiv_ids: List[str], download_pdfs: bool = True) -> List[Paper]:
         """
         Fetch multiple papers by their ArXiv IDs.
 
@@ -100,7 +100,7 @@ class ArxivFetcher:
             download_pdfs: Whether to download PDF files
 
         Returns:
-            List of ArxivDocument objects
+            List of Paper objects
         """
         documents = []
 
@@ -120,7 +120,7 @@ class ArxivFetcher:
         sort_by: arxiv.SortCriterion = arxiv.SortCriterion.Relevance,
         sort_order: arxiv.SortOrder = arxiv.SortOrder.Descending,
         download_pdfs: bool = False
-    ) -> List[ArxivDocument]:
+    ) -> List[Paper]:
         """
         Search ArXiv for papers matching the query.
 
@@ -132,7 +132,7 @@ class ArxivFetcher:
             download_pdfs: Whether to download PDFs for results
 
         Returns:
-            List of ArxivDocument objects
+            List of Paper objects
         """
         try:
             max_results = max_results or self.config.max_results
@@ -166,27 +166,27 @@ class ArxivFetcher:
             logger.error(f"Error searching ArXiv: {e}")
             return []
 
-    def search_by_author(self, author: str, max_results: Optional[int] = None) -> List[ArxivDocument]:
+    def search_by_author(self, author: str, max_results: Optional[int] = None) -> List[Paper]:
         """Search for papers by author name."""
         query = f"au:{author}"
         return self.search(query, max_results=max_results)
 
-    def search_by_title(self, title: str, max_results: Optional[int] = None) -> List[ArxivDocument]:
+    def search_by_title(self, title: str, max_results: Optional[int] = None) -> List[Paper]:
         """Search for papers by title."""
         query = f"ti:{title}"
         return self.search(query, max_results=max_results)
 
-    def search_by_category(self, category: str, max_results: Optional[int] = None) -> List[ArxivDocument]:
+    def search_by_category(self, category: str, max_results: Optional[int] = None) -> List[Paper]:
         """Search for papers in a specific category (e.g., 'cs.AI', 'math.PR')."""
         query = f"cat:{category}"
         return self.search(query, max_results=max_results)
 
-    async def fetch_by_id_async(self, arxiv_id: str, download_pdf: bool = True) -> Optional[ArxivDocument]:
+    async def fetch_by_id_async(self, arxiv_id: str, download_pdf: bool = True) -> Optional[Paper]:
         """Async wrapper for fetch_by_id."""
         loop = asyncio.get_event_loop()
         return await loop.run_in_executor(None, self.fetch_by_id, arxiv_id, download_pdf)
 
-    async def fetch_batch_async(self, arxiv_ids: List[str], download_pdfs: bool = True) -> List[ArxivDocument]:
+    async def fetch_batch_async(self, arxiv_ids: List[str], download_pdfs: bool = True) -> List[Paper]:
         """Async wrapper for fetch_batch."""
         loop = asyncio.get_event_loop()
         return await loop.run_in_executor(None, self.fetch_batch, arxiv_ids, download_pdfs)
@@ -198,21 +198,21 @@ class ArxivFetcher:
         sort_by: arxiv.SortCriterion = arxiv.SortCriterion.Relevance,
         sort_order: arxiv.SortOrder = arxiv.SortOrder.Descending,
         download_pdfs: bool = False
-    ) -> List[ArxivDocument]:
+    ) -> List[Paper]:
         """Async wrapper for search."""
         loop = asyncio.get_event_loop()
         return await loop.run_in_executor(None, self.search, query, max_results, sort_by, sort_order, download_pdfs)
 
-    def _paper_to_document(self, paper: arxiv.Result) -> ArxivDocument:
-        """Convert arxiv.Result to ArxivDocument."""
+    def _paper_to_document(self, paper: arxiv.Result) -> Paper:
+        """Convert arxiv.Result to Paper."""
         # Extract arxiv ID from the entry_id URL
         arxiv_id = paper.entry_id.split("/abs/")[-1].replace("v", "")
         if "v" in paper.entry_id:
             # Include version if present
             arxiv_id = paper.entry_id.split("/abs/")[-1]
 
-        # Create ArxivDocument
-        doc = ArxivDocument(
+        # Create Paper
+        doc = Paper(
             id=arxiv_id,
             arxiv_id=arxiv_id,
             title=paper.title,

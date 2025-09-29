@@ -7,7 +7,7 @@ from loguru import logger
 
 from src.pipeline.stage import PipelineStage
 from src.types.pipeline.context import PipelineContext
-from src.types.documents.paper import ArxivDocument
+from src.types.documents.paper import Paper
 from src.fetchers.arxiv_fetcher import ArxivFetcher, ArxivConfig
 
 
@@ -62,7 +62,7 @@ class FetchArxivStage(PipelineStage):
         4. Dict with arxiv_ids: {"arxiv_ids": ["2301.07041"]}
 
         Returns:
-            Single ArxivDocument or List[ArxivDocument]
+            Single Paper or List[Paper]
         """
         try:
             # Single ArXiv ID
@@ -165,9 +165,9 @@ class FetchArxivStage(PipelineStage):
                     logger.warning(f"Unknown dict format for fetch stage: {data.keys()}")
                     return None
 
-            # Pass through if already an ArxivDocument
-            elif isinstance(data, ArxivDocument):
-                logger.debug("Passing through existing ArxivDocument")
+            # Pass through if already a Paper
+            elif isinstance(data, Paper):
+                logger.debug("Passing through existing Paper")
                 return data
 
             else:
@@ -181,7 +181,7 @@ class FetchArxivStage(PipelineStage):
 
     def validate_input(self, data: Any) -> bool:
         """Validate that input can be processed."""
-        if isinstance(data, (str, list, dict, ArxivDocument)):
+        if isinstance(data, (str, list, dict, Paper)):
             return True
         return False
 
@@ -189,8 +189,8 @@ class FetchArxivStage(PipelineStage):
         """Validate that output is correct format."""
         if data is None:
             return True  # Allow None for failed fetches
-        if isinstance(data, ArxivDocument):
+        if isinstance(data, Paper):
             return True
         if isinstance(data, list):
-            return all(isinstance(d, ArxivDocument) for d in data)
+            return all(isinstance(d, Paper) for d in data)
         return False

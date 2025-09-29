@@ -7,7 +7,7 @@ from loguru import logger
 
 
 def setup_logger(
-    level: str = "INFO",
+    level: str = "DEBUG",
     log_file: Optional[str] = None,
     rotation: str = "10 MB",
     retention: str = "1 week",

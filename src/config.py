@@ -198,7 +198,7 @@ class LoggingConfig(BaseModel):
 class AppConfig(BaseModel):
     """Main application configuration."""
 
-    app_name: str = Field(default="ArXiv RAG Processor", description="Application name")
+    app_name: str = Field(default="Minerva", description="Application name")
     environment: str = Field(default="development", description="Environment (development/staging/production)")
     debug: bool = Field(default=False, description="Debug mode")
     data_directory: str = Field(default="./data", description="Main data directory")
@@ -249,31 +249,28 @@ class ConfigManager:
         Raises:
             ValidationError: If configuration validation fails
         """
-        configs = []
+        config_dict = {}
 
         # Load from JSON file if it exists
         config_path = Path(self.config_file)
         if config_path.exists():
             try:
                 json_config = config_from_json(str(config_path), read_from_file=True)
-                configs.append(json_config)
+                config_dict.update(self._to_dict(json_config))
             except Exception as e:
                 print(f"Warning: Could not load config from {self.config_file}: {e}")
 
         # Load from environment variables (takes precedence)
         env_config = config_from_env(prefix=self.env_prefix, separator='__')
-        configs.append(env_config)
+        env_dict = self._to_dict(env_config)
 
-        # Merge configurations
-        if configs:
-            self._raw_config = configs[0]
-            for cfg in configs[1:]:
-                self._raw_config = self._raw_config + cfg
-        else:
-            self._raw_config = Configuration()
+        # Deep merge environment config over JSON config
+        self._deep_merge(config_dict, env_dict)
 
-        # Convert to dictionary and validate with Pydantic
-        config_dict = self._to_dict(self._raw_config)
+        # Store as Configuration object
+        self._raw_config = config_from_dict(config_dict)
+
+        # Validate with Pydantic
         self._validated_config = self.config_class(**config_dict)
 
         return self._validated_config
@@ -292,10 +289,26 @@ class ConfigManager:
         for key in config.keys():
             value = config.get(key)
             if isinstance(value, Configuration):
-                result[key] = self._to_dict(value)
-            else:
+                nested = self._to_dict(value)
+                if nested:  # Only include non-empty nested dicts
+                    result[key] = nested
+            elif value is not None:  # Skip None values
                 result[key] = value
         return result
+
+    def _deep_merge(self, base: Dict[str, Any], updates: Dict[str, Any]) -> None:
+        """
+        Deep merge updates into base dictionary.
+
+        Args:
+            base: Base dictionary to merge into
+            updates: Updates to merge
+        """
+        for key, value in updates.items():
+            if key in base and isinstance(base[key], dict) and isinstance(value, dict):
+                self._deep_merge(base[key], value)
+            else:
+                base[key] = value
 
     def reload(self) -> T:
         """
@@ -443,7 +456,7 @@ def create_default_config_file(path: str = "./config.json"):
     import json
 
     default_config = {
-        "app_name": "ArXiv RAG Processor",
+        "app_name": "Minerva",
         "environment": "development",
         "debug": False,
         "vector_store": {

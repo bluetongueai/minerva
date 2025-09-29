@@ -18,6 +18,10 @@ from src.logger import get_logger
 
 logger = get_logger(__name__)
 
+# Singleton instances
+_chromadb_store_instance = None
+_llm_client_instance = None
+
 
 @lru_cache()
 def get_app_config() -> AppConfig:
@@ -27,34 +31,40 @@ def get_app_config() -> AppConfig:
     return config
 
 
-@lru_cache()
 def get_chromadb_store(
     config: Annotated[AppConfig, Depends(get_app_config)]
 ) -> ChromaDBStore:
     """Get ChromaDB store instance (singleton)."""
-    logger.info(f"Initializing ChromaDB store with collection: {config.vector_store.collection_name}")
+    global _chromadb_store_instance
 
-    store = ChromaDBStore(
-        collection_name=config.vector_store.collection_name,
-        persist_directory=config.vector_store.persist_directory,
-        distance_metric="cosine"
-    )
+    if _chromadb_store_instance is None:
+        logger.info(f"Initializing ChromaDB store with collection: {config.vector_store.collection_name}")
 
-    logger.info(f"ChromaDB store initialized with {store.count()} documents")
-    return store
+        _chromadb_store_instance = ChromaDBStore(
+            collection_name=config.vector_store.collection_name,
+            persist_directory=config.vector_store.persist_directory,
+            distance_metric="cosine"
+        )
+
+        logger.info(f"ChromaDB store initialized with {_chromadb_store_instance.count()} documents")
+
+    return _chromadb_store_instance
 
 
-@lru_cache()
 def get_llm_client(
     config: Annotated[AppConfig, Depends(get_app_config)]
 ) -> LLMClient:
     """Get LLM client instance (singleton)."""
-    logger.info(f"Initializing LLM client with provider: {config.llm.client.provider}")
+    global _llm_client_instance
 
-    client = LLMClientFactory.create_client(config=config.llm.client)
+    if _llm_client_instance is None:
+        logger.info(f"Initializing LLM client with provider: {config.llm.client.provider}")
 
-    logger.info(f"LLM client initialized: {client.get_provider()}")
-    return client
+        _llm_client_instance = LLMClientFactory.create_client(config=config.llm.client)
+
+        logger.info(f"LLM client initialized: {_llm_client_instance.get_provider()}")
+
+    return _llm_client_instance
 
 
 def get_pdf_extractor() -> PDFExtractor:
@@ -85,103 +95,11 @@ def get_pipeline_builder() -> PipelineBuilder:
     return PipelineBuilder()
 
 
-async def verify_api_key(
-    config: Annotated[AppConfig, Depends(get_app_config)],
-    x_api_key: Optional[str] = Header(None)
-) -> Optional[str]:
-    """Verify API key if authentication is enabled."""
-    if config.api.api_key:
-        if not x_api_key or x_api_key != config.api.api_key:
-            logger.warning(f"Invalid API key attempt")
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid or missing API key",
-                headers={"WWW-Authenticate": "ApiKey"},
-            )
-    return x_api_key
-
-
-class RateLimiter:
-    """Simple in-memory rate limiter."""
-
-    def __init__(self):
-        self._requests = {}
-        self._window_size = 60  # 1 minute window
-
-    def check_rate_limit(self, key: str, limit: int) -> bool:
-        """Check if request is within rate limit."""
-        import time
-        current_time = time.time()
-
-        # Clean old entries
-        if key in self._requests:
-            self._requests[key] = [
-                req_time for req_time in self._requests[key]
-                if current_time - req_time < self._window_size
-            ]
-
-        # Check current rate
-        if key not in self._requests:
-            self._requests[key] = []
-
-        if len(self._requests[key]) >= limit:
-            return False
-
-        self._requests[key].append(current_time)
-        return True
-
-
-@lru_cache()
-def get_rate_limiter() -> RateLimiter:
-    """Get rate limiter instance (singleton)."""
-    return RateLimiter()
-
-
-async def check_rate_limit(
-    config: Annotated[AppConfig, Depends(get_app_config)],
-    rate_limiter: Annotated[RateLimiter, Depends(get_rate_limiter)],
-    x_api_key: Optional[str] = Header(None),
-    x_forwarded_for: Optional[str] = Header(None),
-    x_real_ip: Optional[str] = Header(None)
-):
-    """Check rate limit for requests."""
-    if config.api.rate_limit:
-        # Determine client identifier
-        client_id = x_api_key or x_real_ip or x_forwarded_for or "anonymous"
-
-        if not rate_limiter.check_rate_limit(client_id, config.api.rate_limit):
-            logger.warning(f"Rate limit exceeded for client: {client_id}")
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail=f"Rate limit exceeded. Maximum {config.api.rate_limit} requests per minute."
-            )
-
-
-class DatabaseSession:
-    """Database session dependency (placeholder for future SQL database support)."""
-
-    def __init__(self):
-        self.store = None
-
-    async def __aenter__(self):
-        # In future, this would create a database session
-        return self
-
-    async def __aexit__(self, exc_type, exc_val, exc_tb):
-        # In future, this would close/rollback the session
-        pass
-
-
-async def get_db_session():
-    """Get database session (for future SQL support)."""
-    async with DatabaseSession() as session:
-        yield session
-
-
 def create_default_pipeline(
     store: ChromaDBStore,
     chunker: TextChunker,
     embedder: DocumentEmbedder,
+    llm_client: LLMClient,
     config: AppConfig
 ) -> Pipeline:
     """Create a default processing pipeline."""
@@ -191,6 +109,7 @@ def create_default_pipeline(
         DatasetExtractionStage,
         IngestStage
     )
+    from src.pipeline.stages.analyze import AnalyzeStage
 
     builder = PipelineBuilder()
 
@@ -198,6 +117,13 @@ def create_default_pipeline(
     builder.add(ReferenceExtractionStage())
     builder.add(CodeExtractionStage())
     builder.add(DatasetExtractionStage())
+
+    # Add analysis stage for generating structured overviews
+    builder.add(AnalyzeStage(
+        prompt_path="src/prompts/overview_prompt.txt",
+        temperature=0.3,
+        max_tokens=4000
+    ))
 
     # Add ingest stage (handles chunking and embedding internally)
     builder.add(IngestStage(
@@ -214,10 +140,11 @@ async def get_default_pipeline(
     store: Annotated[ChromaDBStore, Depends(get_chromadb_store)],
     chunker: Annotated[TextChunker, Depends(get_text_chunker)],
     embedder: Annotated[DocumentEmbedder, Depends(get_document_embedder)],
+    llm_client: Annotated[LLMClient, Depends(get_llm_client)],
     config: Annotated[AppConfig, Depends(get_app_config)]
 ) -> Pipeline:
     """Get default processing pipeline."""
-    return create_default_pipeline(store, chunker, embedder, config)
+    return create_default_pipeline(store, chunker, embedder, llm_client, config)
 
 
 class RequestContext:

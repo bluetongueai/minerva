@@ -1,7 +1,7 @@
-from src.types.documents.paper import ArxivDocument
-from src.types.documents.overview import ArxivOverviewDocument
+from src.types.documents.paper import Paper
+from src.types.documents.overview import PaperOverview
 
 __all__ = [
-    "ArxivDocument",
-    "ArxivOverviewDocument",
+    "Paper",
+    "PaperOverview",
 ]

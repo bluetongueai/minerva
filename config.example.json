@@ -1,5 +1,5 @@
 {
-  "app_name": "ArXiv RAG Processor",
+  "app_name": "Minerva",
   "environment": "development",
   "debug": false,
   "data_directory": "./data",

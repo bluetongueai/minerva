@@ -90,7 +90,7 @@ class Reference:
 
 
 @dataclass
-class ArxivDocument(Document):
+class Paper(Document):
     """Extended document model for ArXiv research papers."""
 
     arxiv_id: Optional[str] = None
@@ -128,8 +128,8 @@ class ArxivDocument(Document):
         return base_dict
 
     @classmethod
-    def from_dict(cls, data: Dict[str, Any]) -> "ArxivDocument":
-        """Create ArxivDocument from dictionary with proper deserialization."""
+    def from_dict(cls, data: Dict[str, Any]) -> "Paper":
+        """Create Paper from dictionary with proper deserialization."""
         metadata = data.get("metadata", {})
 
         # Extract arxiv-specific fields from metadata

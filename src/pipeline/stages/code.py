@@ -6,14 +6,14 @@ from urllib.parse import urlparse
 
 from src.types.pipeline.stage import PipelineStage
 from src.types.pipeline.context import PipelineContext
-from src.types.documents.paper import ArxivDocument, CodeLink
+from src.types.documents.paper import Paper, CodeLink
 from src.logger import get_logger
 
 logger = get_logger(__name__)
 
 
 class CodeExtractionStage(PipelineStage):
-    """Stage that extracts code implementation references from ArXiv papers."""
+    """Stage that extracts code implementation references from papers."""
 
     # Common code repository patterns
     CODE_REPO_PATTERNS = [
@@ -115,14 +115,14 @@ class CodeExtractionStage(PipelineStage):
 
     async def process(
         self,
-        documents: List[ArxivDocument],
+        documents: List[Paper],
         context: Optional[PipelineContext] = None
-    ) -> List[ArxivDocument]:
+    ) -> List[Paper]:
         """
-        Process ArXiv documents to extract code references.
+        Process papers to extract code references.
 
         Args:
-            documents: List of ArxivDocument instances
+            documents: List of Paper instances
             context: Optional pipeline context
 
         Returns:
@@ -134,8 +134,8 @@ class CodeExtractionStage(PipelineStage):
         total_code_links = 0
 
         for doc in documents:
-            if not isinstance(doc, ArxivDocument):
-                logger.warning(f"Skipping non-ArxivDocument: {type(doc).__name__}")
+            if not isinstance(doc, Paper):
+                logger.warning(f"Skipping non-Paper: {type(doc).__name__}")
                 continue
 
             # Extract code references from the document
@@ -167,12 +167,12 @@ class CodeExtractionStage(PipelineStage):
 
         return documents
 
-    async def _extract_code_references(self, doc: ArxivDocument) -> List[Dict[str, Any]]:
+    async def _extract_code_references(self, doc: Paper) -> List[Dict[str, Any]]:
         """
         Extract code references from a document.
 
         Args:
-            doc: ArxivDocument to process
+            doc: Paper to process
 
         Returns:
             List of extracted code references

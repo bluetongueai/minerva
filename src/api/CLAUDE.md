@@ -1,10 +1,10 @@
 # CLAUDE.md - API Module Documentation
 
-This document provides comprehensive guidance for Claude Code and future agents when working with the FastAPI-based REST API layer of the ArXiv RAG Processor.
+This document provides comprehensive guidance for Claude Code and future agents when working with the FastAPI-based REST API layer of the Minerva.
 
 ## Module Overview
 
-The `src/api` module implements a production-ready REST API for the ArXiv RAG processor system. It provides endpoints for document management, semantic search, and conversational AI interactions with indexed academic papers.
+The `src/api` module implements a production-ready REST API for the Minerva system. It provides endpoints for document management, semantic search, and conversational AI interactions with indexed academic papers.
 
 ## Architecture
 
@@ -34,13 +34,14 @@ Key features:
 - Comprehensive error handling with structured responses
 - Swagger UI at `/docs`, ReDoc at `/redoc`
 
-#### 2. Routes (`routes.py`)
-Implements all API endpoints organized into routers:
+#### 2. Routes (`routes/`)
+Implements all API endpoints organized into separate router modules:
 
-**Health Router** (`/api`)
-- `/api/health` - Service health check with dependency status
+**Health Router** (`health_routes.py` - `/api`)
+- `GET /api/health` - Service health check with dependency status
 
-**Document Router** (`/api/documents`)
+**Document Router** (`document_routes.py` - `/api/documents`)
+Generic document operations:
 - `POST /api/documents/` - Create new document with optional pipeline
 - `GET /api/documents/{id}` - Retrieve document by ID
 - `PUT /api/documents/{id}` - Update document
@@ -49,15 +50,18 @@ Implements all API endpoints organized into routers:
 - `POST /api/documents/batch` - Batch create multiple documents
 - `POST /api/documents/upload` - Upload and process PDF file with permanent storage
 - `GET /api/documents/{id}/pdf` - Retrieve stored PDF file for rendering
+- `POST /api/documents/` - Vector similarity search
+- `POST /api/documents/search/metadata` - Metadata-based search
 
-**Search Router** (`/api/search`)
-- `POST /api/search/` - Vector similarity search
-- `POST /api/search/metadata` - Metadata-based search
+ArXiv-specific operations (all papers are documents, arxiv is just a source):
+- `POST /api/documents/arxiv/{arxiv_id}` - Fetch single ArXiv paper by ID
+- `POST /api/documents/arxiv/search` - Search and fetch papers from ArXiv
+- `POST /api/documents/arxiv/batch` - Batch fetch multiple ArXiv papers by IDs
 
-**Chat Router** (`/api/chat`)
+**Chat Router** (`chat_routes.py` - `/api/chat`)
 - `POST /api/chat/` - Chat with entire index
-- `POST /api/chat/filtered` - Chat with filtered documents
-- `POST /api/chat/paper/{arxiv_id}` - Chat about specific paper
+- `POST /api/chat/filtered` - Chat with filtered documents (using metadata filters)
+- `POST /api/chat/paper/{arxiv_id}` - Chat about specific paper (convenience endpoint)
 
 #### 3. Models (`models.py`)
 Pydantic models for request/response validation:
@@ -73,7 +77,8 @@ Pydantic models for request/response validation:
 **Enums:**
 - `ChunkingStrategy` - Text chunking methods (recursive, semantic, token)
 - `DocumentSource` - Document origin (pdf, text, arxiv, url)
-- `ConversationRole` - Message roles (system, user, assistant)
+
+**Note:** Conversation models (`ConversationRequest`, `ConversationResponse`, etc.) are in `src.chat.models`, not in the API models module.
 
 #### 4. Dependencies (`dependencies.py`)
 Dependency injection for FastAPI:
@@ -96,27 +101,22 @@ Dependency injection for FastAPI:
 - `get_request_context()` - Extract request context
 
 #### 5. Services (`services.py`)
-Business logic layer with three main services:
+Business logic layer with two main services:
 
 **DocumentService**
 - Document CRUD operations
 - Pipeline integration for processing
 - Batch document handling
 - Automatic chunking and embedding
+- **Important**: Treats all documents uniformly - Paper, PaperOverview, and Document are all stored as Document instances in ChromaDB
+- Paper-specific fields (arxiv_id, authors, categories) are stored in metadata, not as separate types
 
 **SearchService**
 - Vector similarity search via ChromaDB
 - Metadata-based filtering
 - Result ranking and scoring
 
-**ConversationService**
-- RAG-based chat with context retrieval
-- Token-budgeted context windows
-- Source citation tracking
-- Support for filtered/targeted conversations
-
-**Helper Classes:**
-- `ContextBuilder` - Token-aware context window construction
+**Note:** `ConversationService` is in `src.chat.service`, not in the API services module.
 
 ## Key Design Patterns
 
@@ -205,18 +205,42 @@ Catches all unhandled exceptions and returns structured responses:
 - 429: Too Many Requests (rate limit)
 - 500: Internal Server Error
 
+## Document Type Hierarchy
+
+The API operates on a unified document model:
+
+```
+Document (base type)
+  ├── Paper (extends Document with arxiv-specific fields)
+  └── PaperOverview (extends Document with structured analysis)
+```
+
+**Critical Design Decision**: All document types are stored uniformly in ChromaDB as `Document` instances. The API layer does NOT differentiate between Paper, PaperOverview, and plain Documents:
+
+- **Storage**: All types share the same ChromaDB collection
+- **Metadata**: Type-specific fields (e.g., arxiv_id, authors) are stored in the metadata dictionary
+- **Retrieval**: Search and retrieval operations work across all document types
+- **Processing**: Pipeline stages may transform Document → Paper → PaperOverview, but storage remains uniform
+
+This design allows:
+- Seamless querying across all document sources (arxiv, uploads, etc.)
+- No special-casing in API endpoints for different document types
+- ArXiv papers are just "documents with arxiv metadata"
+- Future document sources integrate without API changes
+
 ## Pipeline Integration
 
 Documents can be processed through the pipeline system:
 
-1. **Reference Extraction** - Extract bibliographic citations
-2. **Code Extraction** - Find GitHub/code repository links
-3. **Dataset Extraction** - Identify dataset references
-4. **Chunking** - Split into semantic chunks
-5. **Embedding** - Generate vector embeddings
-6. **Storage** - Persist to ChromaDB
+1. **Reference Extraction** - Extract bibliographic citations (Paper only)
+2. **Code Extraction** - Find GitHub/code repository links (Paper only)
+3. **Dataset Extraction** - Identify dataset references (Paper only)
+4. **Analysis Stage** - Generate structured overview (Paper → PaperOverview)
+5. **Chunking** - Split into semantic chunks (all documents)
+6. **Embedding** - Generate vector embeddings (all documents)
+7. **Storage** - Persist to ChromaDB (all as Document)
 
-Controlled via `PipelineConfig` in requests.
+Controlled via `PipelineConfig` in requests. Pipeline stages handle type checking internally.
 
 ## Conversation/Chat System
 
@@ -360,13 +384,16 @@ data/pdfs/
 
 ## Important Notes
 
-1. **PDF Upload**: Files are permanently stored in `data/pdfs/uploads/` with deduplication
-2. **ArXiv Storage**: Papers stored in `data/pdfs/arxiv/` with content-based deduplication
-3. **PDF Retrieval**: Documents with PDFs have a `pdf_url` in metadata for UI access
-4. **Rate Limiting**: In-memory only, resets on restart
-5. **Database Sessions**: Placeholder for future SQL support
-6. **Streaming**: Response streaming not yet implemented
-7. **WebSockets**: Not currently supported but considered for chat
+1. **Document Type Design**: All documents (Paper, PaperOverview, plain Document) are stored uniformly in ChromaDB. Type-specific fields go in metadata. The API does NOT create Paper objects - it creates Documents with paper metadata.
+2. **ArXiv Integration**: ArXiv-specific endpoints are on the document router because arxiv is just a document source. Papers are documents with arxiv metadata.
+3. **PDF Upload**: Files are permanently stored in `data/pdfs/uploads/` with deduplication
+4. **ArXiv Storage**: Papers stored in `data/pdfs/arxiv/` with content-based deduplication
+5. **PDF Retrieval**: Documents with PDFs have a `pdf_url` in metadata for UI access
+6. **Rate Limiting**: In-memory only, resets on restart
+7. **Database Sessions**: Placeholder for future SQL support
+8. **Streaming**: Response streaming not yet implemented
+9. **WebSockets**: Not currently supported but considered for chat
+10. **Chat Service Location**: ConversationService is in `src.chat.service`, not in API services
 
 ## Debugging Tips
 

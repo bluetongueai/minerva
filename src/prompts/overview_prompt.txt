@@ -1,0 +1,65 @@
+
+Analyze the provided academic paper text and extract the following information, providing your analysis as a JSON object.
+
+# Basic Information
+- `arxiv_id`: The arXiv ID of the paper (if available)
+- `title`: The title of the paper
+- `authors`: The paper's authors as a string array
+- `published_date`: The date of the paper's publication (ISO format if possible)
+- `version`: The paper's version number
+
+# Categorization and Topics
+- `primary_category`: The main arXiv category (e.g., 'cs.LG', 'physics.quant-ph')
+- `categories`: Array of all relevant arXiv categories
+- `research_area`: High-level research area (e.g., 'Machine Learning', 'Quantum Computing')
+- `subdomain`: Specific subdomain (e.g., 'Reinforcement Learning', 'Natural Language Processing')
+- `topics`: Array of extracted topic keywords relevant to the paper
+- `tags`: Array of descriptive tags for the paper
+
+# Summary and Analysis
+- `executive_summary`: A brief (2-3 sentence) high-level summary of the paper
+- `problem_statement`: Clear description of the problem this paper addresses
+- `approach`: How the paper solves or addresses the problem
+- `main_results`: Key findings, results, and outcomes
+- `limitations`: Known limitations, assumptions, or areas for future work
+
+# Structured Components
+- `key_concepts`: Array of objects with:
+  - `name`: Concept name
+  - `description`: Brief explanation
+  - `importance`: One of 'primary', 'secondary', or 'supporting'
+- `contributions`: Array of objects with:
+  - `title`: Brief title of the contribution
+  - `description`: Detailed description
+  - `contribution_type`: One of 'theoretical', 'empirical', 'methodological', or 'application'
+  - `novelty_score`: Float between 0-1 indicating novelty (optional)
+- `technical_details`: Array of objects with:
+  - `name`: Name of the technical component
+  - `detail_type`: One of 'algorithm', 'model', 'framework', 'technique', or 'metric'
+  - `description`: Technical explanation
+  - `complexity`: One of 'low', 'medium', or 'high' (optional)
+- `related_works`: Array of objects with:
+  - `paper_title`: Title of the related paper
+  - `relationship`: One of 'extends', 'improves', 'challenges', 'applies', or 'combines'
+  - `description`: How this paper relates to the cited work
+  - `arxiv_id`: arXiv ID if available (optional)
+
+# Impact and Metrics
+- `citation_count`: Number of citations (if available)
+- `influence_score`: Computed influence metric (0-1 scale, optional)
+- `readability_score`: Text complexity score (0-1 scale, optional)
+- `technical_depth`: One of 'introductory', 'intermediate', 'advanced', or 'expert'
+
+# Practical Information
+- `has_code`: Boolean indicating if code is provided or referenced
+- `has_datasets`: Boolean indicating if datasets are provided or referenced
+- `has_experiments`: Boolean indicating if experiments are described
+- `reproducibility_score`: Float between 0-1 indicating reproducibility (optional)
+- `implementation_languages`: Array of programming languages used
+- `frameworks_used`: Array of frameworks/libraries mentioned (e.g., 'TensorFlow', 'PyTorch')
+
+# Applications and Use Cases
+- `applications`: Array of potential applications of the research
+- `industry_relevance`: Array of relevant industries or domains
+
+Return your response as a valid JSON object with these fields. For optional fields, omit them if not applicable or determinable from the text. Focus on accuracy and extracting concrete information from the paper.
