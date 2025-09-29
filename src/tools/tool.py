@@ -236,6 +236,10 @@ class Tool(ABC):
                 "description": param_def.description
             }
 
+            # Arrays require items schema
+            if param_def.type == ToolParameterType.ARRAY:
+                prop["items"] = {"type": "string"}  # Default to string items
+
             if param_def.enum:
                 prop["enum"] = param_def.enum
             if param_def.min_value is not None:
@@ -253,12 +257,15 @@ class Tool(ABC):
                 required.append(param_name)
 
         return {
-            "name": self.name,
-            "description": self.description,
-            "parameters": {
-                "type": "object",
-                "properties": properties,
-                "required": required
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "description": self.description,
+                "parameters": {
+                    "type": "object",
+                    "properties": properties,
+                    "required": required
+                }
             }
         }
 

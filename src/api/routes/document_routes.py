@@ -5,12 +5,13 @@ from fastapi.responses import FileResponse
 from datetime import datetime
 from pathlib import Path
 from src.storage.chromadb_store import ChromaDBStore
+from src.storage.arangodb_store import ArangoDBGraphStore
 from src.storage.pdf_extractor import PDFExtractor
 from src.storage.text_chunker import TextChunker
 from src.storage.embedder import DocumentEmbedder
 from src.pipeline.pipeline import Pipeline
 from src.config import AppConfig
-from src.api.dependencies import get_chromadb_store, get_pdf_extractor, get_text_chunker, get_document_embedder, get_default_pipeline, get_app_config, get_request_context, get_llm_client, RequestContext
+from src.api.dependencies import get_chromadb_store, get_arangodb_store, get_pdf_extractor, get_text_chunker, get_document_embedder, get_default_pipeline, get_app_config, get_request_context, get_llm_client, RequestContext
 from src.api.services import DocumentService
 from src.api.models import DocumentResponse, DocumentCreateRequest, DocumentUpdateRequest, DocumentListResponse, BatchDocumentResponse, BatchDocumentCreateRequest, SearchResponse, MetadataSearchRequest, PipelineConfig, SearchRequest
 from src.types.llm.client import LLMClient
@@ -207,21 +208,27 @@ async def create_documents_batch(
 
 
 # Search endpoints
-@document_router.post("/", response_model=SearchResponse)
+@document_router.post("/search", response_model=SearchResponse)
 async def search_documents(
     request: SearchRequest,
     store: Annotated[ChromaDBStore, Depends(get_chromadb_store)],
-    llm_client: Annotated[LLMClient, Depends(get_llm_client)],
+    graph_store: Annotated[Optional[ArangoDBGraphStore], Depends(get_arangodb_store)],
     embedder: Annotated[DocumentEmbedder, Depends(get_document_embedder)],
+    config: Annotated[AppConfig, Depends(get_app_config)],
     context: Annotated[RequestContext, Depends(get_request_context)]
 ):
-    """Perform vector similarity search."""
-    logger.info(f"Vector search - Request ID: {context.request_id}")
+    """
+    Perform intelligent hybrid search combining vector and graph retrieval.
 
-    service = SearchService(store, embedder)
+    Automatically classifies queries and routes to optimal retrieval strategy,
+    fusing results from both semantic embeddings and knowledge graph structure.
+    """
+    logger.info(f"Hybrid search - Request ID: {context.request_id}")
+
+    service = SearchService(store, embedder, graph_store, config)
 
     try:
-        results = await service.vector_search(request)
+        results = await service.search(request)
 
         return SearchResponse(
             results=results,
@@ -229,7 +236,7 @@ async def search_documents(
             total_results=len(results)
         )
     except Exception as e:
-        logger.error(f"Search failed: {e}", exc_info=True)
+        logger.error(f"Hybrid search failed: {e}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=str(e)
@@ -240,11 +247,10 @@ async def search_documents(
 async def search_by_metadata(
     request: MetadataSearchRequest,
     store: Annotated[ChromaDBStore, Depends(get_chromadb_store)],
-    llm_client: Annotated[LLMClient, Depends(get_llm_client)],
     embedder: Annotated[DocumentEmbedder, Depends(get_document_embedder)]
 ):
     """Search documents by metadata filters."""
-    service = SearchService(store, embedder)
+    service = SearchService(store, embedder, None)
 
     try:
         results = await service.metadata_search(request)

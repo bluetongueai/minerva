@@ -40,7 +40,7 @@ uv run pytest tests/storage/ -v
 
 ## Architecture
 
-The system is built around two main architectural patterns:
+The system is built around multiple architectural patterns:
 
 ### 1. Storage Engine (RAG Pipeline)
 ```
@@ -52,9 +52,19 @@ PDF → PDFExtractor → TextChunker → DocumentEmbedder → ChromaDBStore → 
 Documents → ReferenceExtraction → CodeExtraction → DatasetExtraction → Storage
 ```
 
-### 3. Fetching Pipeline (ArXiv Integration)
+### 3. Analysis Pipeline (Paper Understanding)
+```
+Paper → AnalyzeStage (LLM Analysis) → PaperOverview (Structured Metadata)
+```
+
+### 4. Fetching Pipeline (ArXiv Integration)
 ```
 ArXiv API → FetchArxivStage → PDF Download → PDFStorage → Pipeline Processing
+```
+
+### 5. Knowledge Graph Pipeline (Graph Construction)
+```
+Paper → EntityExtractionStage → GraphIngestStage → ArangoDBGraphStore → Knowledge Graph
 ```
 
 ### Core Components
@@ -64,6 +74,8 @@ ArXiv API → FetchArxivStage → PDF Download → PDFStorage → Pipeline Proce
 - **TextChunker**: Splits documents using various strategies (recursive, semantic, token-based)
 - **DocumentEmbedder**: Generates embeddings via multiple LLM providers
 - **ChromaDBStore**: Manages vector storage and retrieval
+- **PDFStorage**: Unified PDF storage with deduplication and hash-based organization
+- **ArangoDBGraphStore**: Knowledge graph management with citation networks, author relationships, and concept associations
 
 #### Fetchers Module (`src/fetchers/`)
 - **ArxivFetcher**: Downloads papers from ArXiv API
@@ -76,7 +88,11 @@ ArXiv API → FetchArxivStage → PDF Download → PDFStorage → Pipeline Proce
 - **PipelineStage**: Base class for processing stages
 - **PipelineBuilder**: Fluent builder for pipeline construction
 - **FetchArxivStage**: Downloads papers from ArXiv with PDF storage
-- Specialized stages for extracting references, code links, and datasets
+- **ChunkStage**: Splits documents into chunks for processing
+- **EmbedStage**: Generates embeddings for documents
+- **IngestStage**: Stores documents in vector database (assumes documents are chunked and embedded)
+- **AnalyzeStage**: Uses LLMs to generate structured PaperOverview from Paper documents
+- **Specialized extraction stages**: References, code links, and dataset extraction
 
 #### LLM Clients (`src/clients/`)
 - Multi-provider support (OpenAI, Anthropic, Google, Cohere, Azure, etc.)
@@ -90,14 +106,27 @@ ArXiv API → FetchArxivStage → PDF Download → PDFStorage → Pipeline Proce
 - Search and retrieval operations
 - Middleware for logging, CORS, and request tracking
 
+#### Tools Module (`src/tools/`)
+- **Tool Registry**: Dynamic tool discovery and registration
+- **Base Tool Framework**: Abstract base for creating new tools
+- **Vector Store Tools** (5): SearchTool, GetDocumentTool, ListDocumentsTool, MetadataSearchTool, UpdateDocumentTool
+- **Knowledge Graph Tools** (5): GetCitationsTool, GetRelatedPapersTool, FindCitationPathTool, GetConceptPapersTool, GetPapersByAuthorTool
+- **External Tools** (2): FetchPaperTool, WebSearchTool
+- JSON Schema generation for LLM function calling
+- **FULLY INTEGRATED** with chat service for agentic workflows
+- Agent loop implementation with tool execution and result feedback
+- Configurable via `config.tools.enabled` (default: disabled)
+
 ### Data Flow
 
 1. ArXiv papers can be fetched directly via API or PDFs uploaded manually
 2. Fetched/uploaded PDFs are stored in `data/pdfs/`
 3. Processed documents cached in `data/processed/`
 4. ChromaDB persists embeddings (configurable location)
-5. Pipeline stages enrich documents with metadata
-6. API endpoints expose functionality to clients
+5. ArangoDB stores knowledge graph (papers, citations, authors, concepts)
+6. Pipeline stages enrich documents with metadata and extract entities
+7. API endpoints expose functionality to clients
+8. Tools enable agent-based exploration of both vector store and graph
 
 ## Key Design Patterns
 
@@ -118,6 +147,7 @@ ArXiv API → FetchArxivStage → PDF Download → PDFStorage → Pipeline Proce
 - API module has documentation in `src/api/CLAUDE.md`
 - Clients module has documentation in `src/clients/CLAUDE.md`
 - Chat module has documentation in `src/chat/CLAUDE.md`
+- Tools module has documentation in `src/tools/CLAUDE.md`
 - Batch processing is implemented for efficiency with large document sets
 - Multiple chunking strategies can be configured based on use case
 - ChromaDB is used as the vector database with metadata filtering support
@@ -131,7 +161,8 @@ ArXiv API → FetchArxivStage → PDF Download → PDFStorage → Pipeline Proce
 - `metadata`: Flexible metadata dictionary
 - `embedding`: Vector representation
 
-### ArxivDocument (extends Document)
+### Paper (extends Document)
+Located in `src/types/documents/paper.py`. Represents an academic paper with metadata.
 - `arxiv_id`: ArXiv paper identifier
 - `title`, `authors`, `abstract`: Paper metadata
 - `categories`: Subject classifications
@@ -139,6 +170,17 @@ ArXiv API → FetchArxivStage → PDF Download → PDFStorage → Pipeline Proce
 - `dataset_links`: Referenced datasets
 - `references`: Bibliographic citations
 - `pdf_path`: Local path to downloaded PDF (when fetched)
+
+### PaperOverview (extends Document)
+Located in `src/types/documents/overview.py`. Structured analysis generated by AnalyzeStage from Paper documents.
+- **Core Metadata**: `title`, `authors`, `publication_date`, `arxiv_id`, `doi`, `categories`
+- **Content Analysis**: `abstract`, `tldr`, `key_concepts`, `main_contributions`
+- **Technical Details**: `methodology`, `datasets_used`, `models_architectures`, `evaluation_metrics`, `results_summary`
+- **Relationships**: `related_works`, `citations_to`, `builds_upon`
+- **Resources**: `code_repositories`, `supplementary_materials`
+- **Impact**: `novelty_score`, `reproducibility_score`, `practical_applicability`
+- **Quality Indicators**: `confidence_score`, `clarity_score`
+- **Extraction Metadata**: `extraction_timestamp`, `llm_model_used`, `prompt_version`
 
 ## Configuration Structure
 
@@ -149,6 +191,7 @@ Key configuration areas:
 - **LLMClientConfig**: Provider credentials and endpoints
 - **APIConfig**: Server settings, CORS, authentication
 - **ArxivConfig**: ArXiv fetcher settings, cache directories, rate limits
+- **ToolsConfig**: Tool system configuration (enabled, max_iterations, parallel_execution)
 
 Configuration loads from (in precedence order):
 1. Environment variables (highest)
@@ -169,13 +212,10 @@ Configuration loads from (in precedence order):
 - `POST /arxiv/batch`: Batch fetch multiple papers by IDs
 
 ### Search & Retrieval
-- `POST /search`: Semantic search across documents
-- `GET /chunks/{id}`: Get specific chunk
+- `POST /api/documents/` (with SearchRequest): Semantic search across documents
 
 ### Conversational Interface
-- `POST /chat`: Chat with documents
-- `GET /conversations`: List conversations
-- `GET /conversations/{id}/messages`: Get conversation history
+- `POST /api/chat`: Stateless chat with documents (client manages conversation history)
 
 ## Current State
 
@@ -193,3 +233,16 @@ Configuration loads from (in precedence order):
 - Pipeline stage for fetching papers (`FetchArxivStage`)
 - PDFStorage for unified PDF management
 - Stateless conversational chat system (client manages history)
+- AnalyzeStage for generating structured PaperOverview documents via LLM analysis
+- **Knowledge Graph System**:
+  - ArangoDBGraphStore for graph database management
+  - EntityExtractionStage for extracting authors, concepts, organizations
+  - GraphIngestStage for building citation networks and relationships
+  - Graph-based query capabilities (citations, related papers, citation paths)
+- **Tools Framework** (12 tools total):
+  - 5 Vector store tools (search, get, list, metadata search, update)
+  - 5 Knowledge graph tools (citations, related papers, paths, concepts, authors)
+  - 2 External tools (ArXiv fetch, web search)
+- **Agent loop with tool calling**: Full integration of tools with chat service
+- Tool execution with result feedback and iterative reasoning
+- Configurable tool system (enable/disable, max iterations)

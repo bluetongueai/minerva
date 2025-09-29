@@ -6,9 +6,11 @@ from typing import Any, Dict, List, Optional, Tuple
 import uuid
 
 from src.storage.chromadb_store import ChromaDBStore
+from src.storage.arangodb_store import ArangoDBGraphStore
 from src.storage.pdf_extractor import PDFExtractor
 from src.storage.text_chunker import TextChunker
 from src.storage.embedder import DocumentEmbedder
+from src.search.hybrid_search import HybridSearchService, QueryType
 from src.pipeline.pipeline import Pipeline
 from src.pipeline.builder import PipelineBuilder
 from src.types.document import Document
@@ -196,33 +198,68 @@ class DocumentService:
 
 
 class SearchService:
-    """Service for search operations."""
+    """Service for search operations with hybrid retrieval support."""
 
-    def __init__(self, store: ChromaDBStore, embedder: DocumentEmbedder):
+    def __init__(
+        self,
+        store: ChromaDBStore,
+        embedder: DocumentEmbedder,
+        graph_store: Optional[ArangoDBGraphStore] = None,
+        config: Optional[AppConfig] = None
+    ):
         self.store = store
         self.embedder = embedder
+        self.graph_store = graph_store
+        self.config = config
 
-    async def vector_search(self, request: SearchRequest) -> List[SearchResult]:
-        """Perform vector similarity search."""
-        logger.info(f"Performing vector search for query: {request.query[:100]}")
+        # Get hybrid search configuration
+        hybrid_config = config.hybrid_search if config else None
 
-        results = self.store.search(
-            query_text=request.query,
-            n_results=request.n_results,
-            where=request.metadata_filter
+        # Initialize hybrid search service
+        self.hybrid_service = HybridSearchService(
+            vector_store=store,
+            graph_store=graph_store if (hybrid_config and hybrid_config.enabled) else None,
+            default_n_results=hybrid_config.default_n_results if hybrid_config else 10,
+            fusion_method=hybrid_config.fusion_method if hybrid_config else "rrf"
         )
 
+    async def search(self, request: SearchRequest) -> List[SearchResult]:
+        """
+        Perform intelligent hybrid search combining vector and graph retrieval.
+
+        Automatically classifies queries and routes to optimal retrieval strategy.
+        """
+        logger.info(f"Performing hybrid search for query: {request.query[:100]}")
+
+        # Perform hybrid search
+        hybrid_results = await self.hybrid_service.search(
+            query=request.query,
+            n_results=request.n_results,
+            metadata_filter=request.metadata_filter,
+            query_type=None,  # Auto-classify
+        )
+
+        # Convert to API SearchResult format
         search_results = []
-        for result in results:
+        for result in hybrid_results:
             search_results.append(SearchResult(
                 document_id=result.document.id,
                 content=result.document.content if request.include_content else None,
-                metadata=result.document.metadata,
+                metadata={
+                    **result.document.metadata,
+                    "search_source": result.source,
+                    "hybrid_score": result.score,
+                    "vector_rank": result.vector_rank,
+                    "graph_rank": result.graph_rank,
+                },
                 score=result.score,
-                distance=result.distance
+                distance=0.0  # Not applicable in hybrid search
             ))
 
-        logger.info(f"Vector search returned {len(search_results)} results")
+        logger.info(
+            f"Hybrid search returned {len(search_results)} results "
+            f"(vector+graph fusion)"
+        )
         return search_results
 
     async def metadata_search(self, request: MetadataSearchRequest) -> List[SearchResult]:

@@ -29,7 +29,28 @@ Intelligent context window management:
   - Document truncation to fit token limits
   - Text chunking by token count
 
-#### 3. Data Models (`models.py`)
+#### 3. Prompt (`prompt.py`)
+Simple prompt template loader and formatter:
+- **Purpose**: Load and format prompt templates from files
+- **Key Methods**:
+  - `load(file_path)`: Load prompt template from file
+  - `format(**kwargs)`: Format template with variables using Python string formatting
+- **Usage**:
+  ```python
+  from src.chat.prompt import Prompt
+
+  # Load prompt from file
+  prompt = Prompt.load("prompts/analysis.txt")
+
+  # Format with variables
+  formatted = prompt.format(
+      paper_content=paper.content,
+      task="extract key concepts"
+  )
+  ```
+- **Note**: Used primarily by AnalyzeStage for LLM prompt formatting
+
+#### 4. Data Models (`models.py`)
 Pydantic models defining the conversation interface:
 - **ConversationMessage**: Individual message with role and content
 - **ConversationRequest**: Chat request with complete conversation history and parameters (stateless - client must send full history)
@@ -58,6 +79,30 @@ The conversation system is completely stateless:
 - Client must send complete conversation history with each request
 - Each request is independent - no session tracking
 - Simplifies scaling and deployment
+
+### Tool-Based Agent System (NEW)
+The chat system now supports agentic workflows with tool calling:
+- **Tool Registry Integration**: Automatic tool discovery from `src/tools/` module
+- **Agent Loop**: Iterative tool execution until task completion or max iterations
+- **Available Tools**: SearchTool, GetDocumentTool, ListDocumentsTool, MetadataSearchTool, UpdateDocumentTool
+- **Configurable**: Enable/disable via `config.tools.enabled` (default: disabled)
+- **Max Iterations**: Configurable safety limit (default: 10, max: 20)
+- **Tool Execution**: Each tool call is validated, executed, and results fed back to the LLM
+- **Error Handling**: Failed tool calls return structured error responses
+
+**How It Works**:
+1. When tools are enabled, tool schemas are injected into LLM completion requests
+2. If LLM responds with tool calls, the agent loop executes them via ToolRegistry
+3. Tool results are appended as "tool" role messages
+4. LLM is called again with updated conversation including tool results
+5. Loop continues until LLM provides final answer or max iterations reached
+
+**Configuration**:
+```python
+config.tools.enabled = True  # Enable tool usage
+config.tools.max_iterations = 10  # Max agent loop iterations
+config.tools.parallel_execution = False  # Future: parallel tool execution
+```
 
 ### 1. Multi-Mode Chat Operations
 
@@ -108,21 +153,25 @@ The conversation system is completely stateless:
 
 # LLM layer
 - LLMClient: Model interactions
-- Message: LLM message format
-- CompletionConfig: Generation parameters
+- Message: LLM message format (now supports tool_calls and tool_call_id)
+- CompletionConfig: Generation parameters (now supports tools and tool_choice)
+- ToolCall: Tool call representation
+
+# Tools layer (NEW)
+- ToolRegistry: Central tool management
+- Tool: Base class for all tools
+- Available tools: SearchTool, GetDocumentTool, ListDocumentsTool, MetadataSearchTool, UpdateDocumentTool
 
 # Configuration
 - AppConfig: Global settings
 - CompletionConfig: Model-specific config
+- ToolsConfig: Tool system configuration (enabled, max_iterations, parallel_execution)
 ```
 
-### API Endpoints (Expected)
+### API Endpoints
 ```python
-# Conversational endpoints
-POST /chat               # General index chat
-POST /chat/paper/{id}    # Paper-specific chat
-POST /chat/stream        # Streaming chat
-POST /chat/filtered      # Filtered subset chat
+# Conversational endpoint (stateless)
+POST /api/chat  # Chat with indexed documents (client sends full history)
 ```
 
 ## Implementation Patterns
@@ -198,6 +247,49 @@ async for chunk in service.chat_with_streaming(request):
 - Conversation history depth (managed in prompts)
 - Concurrent request handling (async-ready)
 
+## Agent Loop Implementation Details
+
+### Tool Execution Flow
+```python
+1. LLM Response with Tool Calls:
+   {
+     "tool_calls": [
+       {
+         "id": "call_abc123",
+         "type": "function",
+         "function": {
+           "name": "search_documents",
+           "arguments": '{"query": "transformers", "n_results": 5}'
+         }
+       }
+     ]
+   }
+
+2. Tool Execution:
+   - Parse tool arguments (JSON string → dict)
+   - Execute via ToolRegistry.execute_tool()
+   - Handle success/error with structured response
+
+3. Tool Result Message:
+   {
+     "role": "tool",
+     "content": '{"results": [...]}',
+     "tool_call_id": "call_abc123",
+     "name": "search_documents"
+   }
+
+4. Continue Loop:
+   - Append tool results to conversation
+   - Call LLM again with updated history
+   - Repeat until no more tool calls
+```
+
+### Safety & Performance
+- **Max Iterations**: Prevents infinite loops (configurable, default 10)
+- **Token Tracking**: Accumulates token usage across all iterations
+- **Error Recovery**: Failed tools return error JSON, loop continues
+- **Logging**: Detailed logging at each step for debugging
+
 ## Future Enhancements
 
 ### Potential Improvements
@@ -206,12 +298,16 @@ async for chunk in service.chat_with_streaming(request):
 3. **Citation formatting**: Enhanced source referencing
 4. **Optional conversation persistence**: Add optional server-side history storage
 5. **Session management**: Optional session tracking for stateful mode
+6. **Parallel tool execution**: Execute multiple independent tool calls simultaneously (config.tools.parallel_execution)
+7. **Tool usage analytics**: Track which tools are most useful
+8. **Dynamic tool selection**: LLM-driven tool filtering based on query
 
 ### Extension Points
 - Custom prompt templates
 - Alternative context strategies
 - Specialized paper analysis modes
 - Multi-modal content support
+- Custom tool implementations
 
 ## Testing Approach
 

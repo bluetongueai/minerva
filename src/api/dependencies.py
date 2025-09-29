@@ -6,6 +6,7 @@ from fastapi import Depends, HTTPException, Header, status
 from pathlib import Path
 
 from src.storage.chromadb_store import ChromaDBStore
+from src.storage.arangodb_store import ArangoDBGraphStore
 from src.storage.pdf_extractor import PDFExtractor
 from src.storage.text_chunker import TextChunker
 from src.storage.embedder import DocumentEmbedder
@@ -21,6 +22,7 @@ logger = get_logger(__name__)
 # Singleton instances
 _chromadb_store_instance = None
 _llm_client_instance = None
+_arangodb_store_instance = None
 
 
 @lru_cache()
@@ -49,6 +51,37 @@ def get_chromadb_store(
         logger.info(f"ChromaDB store initialized with {_chromadb_store_instance.count()} documents")
 
     return _chromadb_store_instance
+
+
+def get_arangodb_store(
+    config: Annotated[AppConfig, Depends(get_app_config)]
+) -> Optional[ArangoDBGraphStore]:
+    """Get ArangoDB graph store instance (singleton)."""
+    global _arangodb_store_instance
+
+    # Only initialize if graph store is enabled in config
+    if not config.graph_store.enabled:
+        logger.info("ArangoDB graph store is disabled in configuration")
+        return None
+
+    if _arangodb_store_instance is None:
+        try:
+            logger.info(
+                f"Initializing ArangoDB graph store: "
+                f"{config.graph_store.host}:{config.graph_store.port}/{config.graph_store.database}"
+            )
+
+            _arangodb_store_instance = ArangoDBGraphStore(config.graph_store)
+
+            logger.info(
+                f"ArangoDB graph store initialized with graph: {config.graph_store.graph_name}"
+            )
+        except Exception as e:
+            logger.error(f"Failed to initialize ArangoDB graph store: {e}")
+            logger.warning("Continuing without graph functionality")
+            return None
+
+    return _arangodb_store_instance
 
 
 def get_llm_client(
@@ -100,13 +133,16 @@ def create_default_pipeline(
     chunker: TextChunker,
     embedder: DocumentEmbedder,
     llm_client: LLMClient,
-    config: AppConfig
+    config: AppConfig,
+    graph_store: Optional[ArangoDBGraphStore] = None
 ) -> Pipeline:
     """Create a default processing pipeline."""
     from src.pipeline.stages import (
         ReferenceExtractionStage,
         CodeExtractionStage,
         DatasetExtractionStage,
+        EntityExtractionStage,
+        GraphIngestStage,
         IngestStage
     )
     from src.pipeline.stages.analyze import AnalyzeStage
@@ -118,6 +154,9 @@ def create_default_pipeline(
     builder.add(CodeExtractionStage())
     builder.add(DatasetExtractionStage())
 
+    # Add entity extraction for knowledge graph
+    builder.add(EntityExtractionStage())
+
     # Add analysis stage for generating structured overviews
     builder.add(AnalyzeStage(
         prompt_path="src/prompts/overview_prompt.txt",
@@ -125,13 +164,17 @@ def create_default_pipeline(
         max_tokens=4000
     ))
 
-    # Add ingest stage (handles chunking and embedding internally)
-    builder.add(IngestStage(
-        data_repository=store,
-        llm_client=embedder.client,
-        generate_embeddings=True,
-        chunk_documents=True
-    ))
+    # Add graph ingestion if graph store is available
+    if graph_store is not None:
+        builder.add(GraphIngestStage(graph_store=graph_store))
+
+    # Add chunking and embedding before ingest
+    from src.pipeline.stages import ChunkStage, EmbedStage
+    builder.add(ChunkStage(config=config.text_chunking))
+    builder.add(EmbedStage(llm_client=llm_client, config=config.llm.embedding))
+
+    # Add vector store ingest stage (documents must be chunked and embedded before this stage)
+    builder.add(IngestStage(data_repository=store))
 
     return builder.build()
 
@@ -141,10 +184,11 @@ async def get_default_pipeline(
     chunker: Annotated[TextChunker, Depends(get_text_chunker)],
     embedder: Annotated[DocumentEmbedder, Depends(get_document_embedder)],
     llm_client: Annotated[LLMClient, Depends(get_llm_client)],
-    config: Annotated[AppConfig, Depends(get_app_config)]
+    config: Annotated[AppConfig, Depends(get_app_config)],
+    graph_store: Annotated[Optional[ArangoDBGraphStore], Depends(get_arangodb_store)]
 ) -> Pipeline:
     """Get default processing pipeline."""
-    return create_default_pipeline(store, chunker, embedder, llm_client, config)
+    return create_default_pipeline(store, chunker, embedder, llm_client, config, graph_store)
 
 
 class RequestContext:

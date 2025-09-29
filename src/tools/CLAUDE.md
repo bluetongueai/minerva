@@ -30,7 +30,9 @@ The tools module provides a framework for creating agent-compatible tools that i
 
 ### Available Tools
 
-#### SearchTool (`search_tool.py`)
+#### Vector Store Tools
+
+##### SearchTool (`search_tool.py`)
 - **Purpose**: Semantic similarity search across documents
 - **Parameters**:
   - `query` (string, required): Search query text
@@ -39,13 +41,13 @@ The tools module provides a framework for creating agent-compatible tools that i
   - `min_score` (number): Minimum similarity threshold (0.0-1.0)
 - **Returns**: Ranked documents with scores and metadata
 
-#### GetDocumentTool (`get_document_tool.py`)
+##### GetDocumentTool (`get_document_tool.py`)
 - **Purpose**: Retrieve specific document by ID
 - **Parameters**:
   - `document_id` (string, required): Document unique identifier
 - **Returns**: Full document with content and metadata
 
-#### ListDocumentsTool (`list_documents_tool.py`)
+##### ListDocumentsTool (`list_documents_tool.py`)
 - **Purpose**: List documents with pagination and filtering
 - **Parameters**:
   - `limit` (integer): Max documents to return (1-100, default: 10)
@@ -54,7 +56,7 @@ The tools module provides a framework for creating agent-compatible tools that i
   - `include_content` (boolean): Include content preview (default: false)
 - **Returns**: Document list with metadata and optional content
 
-#### MetadataSearchTool (`metadata_search_tool.py`)
+##### MetadataSearchTool (`metadata_search_tool.py`)
 - **Purpose**: Search documents by metadata fields
 - **Parameters**:
   - `arxiv_id` (string): ArXiv paper identifier
@@ -65,13 +67,72 @@ The tools module provides a framework for creating agent-compatible tools that i
   - `n_results` (integer): Max results (1-100, default: 10)
 - **Returns**: Documents matching metadata criteria
 
-#### UpdateDocumentTool (`update_document_tool.py`)
+##### UpdateDocumentTool (`update_document_tool.py`)
 - **Purpose**: Update metadata for existing documents
 - **Parameters**:
   - `document_id` (string, required): Document unique identifier
   - `metadata` (object, required): Metadata fields to update/add
   - `merge` (boolean): Merge with existing metadata (default: true)
 - **Returns**: Updated document with new metadata
+
+#### Knowledge Graph Tools
+
+##### GetCitationsTool (`get_citations_tool.py`)
+- **Purpose**: Retrieve papers that cite a given paper
+- **Parameters**:
+  - `arxiv_id` (string, required): ArXiv paper identifier
+  - `depth` (integer): Citation depth (1-3, default: 1)
+  - `limit` (integer): Max citations to return (1-100, default: 10)
+- **Returns**: List of citing papers with metadata
+
+##### GetRelatedPapersTool (`get_related_papers_tool.py`)
+- **Purpose**: Find papers related by multiple criteria (citations, concepts, authors)
+- **Parameters**:
+  - `arxiv_id` (string, required): ArXiv paper identifier
+  - `include_citations` (boolean): Include citing papers (default: true)
+  - `include_references` (boolean): Include referenced papers (default: true)
+  - `include_same_authors` (boolean): Include same author papers (default: true)
+  - `include_same_concepts` (boolean): Include papers with shared concepts (default: true)
+  - `limit` (integer): Max papers per category (1-50, default: 10)
+- **Returns**: Related papers grouped by relationship type
+
+##### FindCitationPathTool (`find_citation_path_tool.py`)
+- **Purpose**: Find citation path between two papers
+- **Parameters**:
+  - `source_arxiv_id` (string, required): Starting paper ArXiv ID
+  - `target_arxiv_id` (string, required): Target paper ArXiv ID
+  - `max_depth` (integer): Maximum path length (1-5, default: 3)
+- **Returns**: Shortest citation path or indication that no path exists
+
+##### GetConceptPapersTool (`get_concept_papers_tool.py`)
+- **Purpose**: Find papers by technical concept or topic
+- **Parameters**:
+  - `concept` (string, required): Concept/topic name (e.g., "transformer", "reinforcement learning")
+  - `limit` (integer): Max papers to return (1-100, default: 10)
+- **Returns**: Papers referencing the specified concept
+
+##### GetPapersByAuthorTool (`get_papers_by_author_tool.py`)
+- **Purpose**: Find papers by author name
+- **Parameters**:
+  - `author` (string, required): Author name (partial match supported)
+  - `limit` (integer): Max papers to return (1-100, default: 10)
+- **Returns**: Papers by the specified author
+
+#### External Tools
+
+##### FetchPaperTool (`fetch_paper_tool.py`)
+- **Purpose**: Fetch paper from ArXiv by ID
+- **Parameters**:
+  - `arxiv_id` (string, required): ArXiv paper identifier
+  - `download_pdf` (boolean): Download PDF file (default: true)
+- **Returns**: Paper metadata and content
+
+##### WebSearchTool (`web_search_tool.py`)
+- **Purpose**: Search the web for additional information
+- **Parameters**:
+  - `query` (string, required): Search query
+  - `num_results` (integer): Number of results (1-10, default: 5)
+- **Returns**: Web search results with titles, URLs, and snippets
 
 ## Design Patterns
 
@@ -312,21 +373,53 @@ Tools don't have their own configuration but inherit settings from:
 - `src.logger`: Logging infrastructure
 - Standard libraries: abc, dataclasses, typing, enum, inspect, json
 
+## Integration with Knowledge Graph
+
+The tools module now includes comprehensive knowledge graph integration through ArangoDB:
+
+### Graph-Based Tools
+- Citation network traversal tools
+- Author-based discovery
+- Concept-based paper finding
+- Citation path finding between papers
+- Multi-criteria related paper discovery
+
+### Tool Composition
+Tools can be combined for complex workflows:
+```python
+# Find papers related to a concept, then get citations
+concept_papers = await registry.execute_tool("get_concept_papers", concept="transformer")
+for paper in concept_papers["papers"]:
+    citations = await registry.execute_tool("get_citations", arxiv_id=paper["arxiv_id"])
+```
+
 ## Current State
 
 ### Implemented
 - Base Tool framework with validation
 - ToolRegistry with dynamic management
-- SearchTool for semantic search
-- GetDocumentTool for retrieval
-- ListDocumentsTool for browsing
-- MetadataSearchTool for filtered search
-- UpdateDocumentTool for metadata updates
+- **Vector Store Tools** (5 tools):
+  - SearchTool for semantic search
+  - GetDocumentTool for retrieval
+  - ListDocumentsTool for browsing
+  - MetadataSearchTool for filtered search
+  - UpdateDocumentTool for metadata updates
+- **Knowledge Graph Tools** (5 tools):
+  - GetCitationsTool for citation retrieval
+  - GetRelatedPapersTool for multi-criteria discovery
+  - FindCitationPathTool for citation path finding
+  - GetConceptPapersTool for concept-based search
+  - GetPapersByAuthorTool for author-based discovery
+- **External Tools** (2 tools):
+  - FetchPaperTool for ArXiv retrieval
+  - WebSearchTool for web search
 - Full parameter validation system
 - JSON schema generation
+- Integration with chat service agent loop
 
 ### Missing/TODO
 - Delete tool for document management
 - Batch operation tools
-- Tool usage metrics
+- Tool usage metrics and analytics
 - Caching layer for frequently used tools
+- Advanced graph traversal tools (collaborative networks, citation impact metrics)

@@ -1,11 +1,14 @@
 """Service layer for conversational RAG operations."""
 
+import json
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from src.storage.chromadb_store import ChromaDBStore
 from src.storage.embedder import DocumentEmbedder
+from src.search.hybrid_search import HybridSearchService
 from src.types.llm.client import LLMClient
-from src.types.llm.message import Message
+from src.types.llm.message import Message, ToolCall
 from src.config import AppConfig, CompletionConfig
 from src.chat.prompt import Prompt
 from src.chat.models import (
@@ -14,6 +17,7 @@ from src.chat.models import (
     SourceDocument,
 )
 from src.chat.context import ContextBuilder
+from src.tools.tool_registry import ToolRegistry
 from src.logger import get_logger
 
 logger = get_logger(__name__)
@@ -27,15 +31,38 @@ class ConversationService:
         store: ChromaDBStore,
         llm_client: LLMClient,
         embedder: DocumentEmbedder,
-        config: AppConfig
+        config: AppConfig,
+        graph_store=None
     ):
         self.store = store
         self.llm_client = llm_client
         self.embedder = embedder
         self.config = config
+        self.graph_store = graph_store
         self.context_builder = ContextBuilder()
         self.base_prompt = Prompt.load("src/prompts/base_prompt.txt")
         self.overview_prompt = Prompt.load("src/prompts/overview_prompt.txt")
+
+        # Initialize hybrid search service with config
+        hybrid_config = config.hybrid_search
+        self.hybrid_search = HybridSearchService(
+            vector_store=store,
+            graph_store=graph_store if hybrid_config.enabled else None,
+            default_n_results=hybrid_config.default_n_results,
+            fusion_method=hybrid_config.fusion_method
+        )
+        logger.info(
+            f"Initialized HybridSearchService for context retrieval "
+            f"(fusion_method={hybrid_config.fusion_method}, enabled={hybrid_config.enabled})"
+        )
+
+        # Initialize tool registry if tools are enabled
+        self.tool_registry = None
+        if config.tools.enabled:
+            self.tool_registry = ToolRegistry(store, graph_store)
+            logger.info(f"Tools enabled. Registered {len(self.tool_registry)} tools")
+            if graph_store:
+                logger.info("Graph store available, graph tools are enabled")
 
     async def _retrieve_context(
         self,
@@ -43,26 +70,43 @@ class ConversationService:
         max_documents: int = 5,
         metadata_filter: Optional[Dict[str, Any]] = None
     ) -> List[SourceDocument]:
-        """Retrieve relevant documents for context."""
+        """
+        Retrieve relevant documents for context using intelligent hybrid search.
+
+        Uses HybridSearchService to automatically classify queries and fuse
+        results from vector similarity and knowledge graph retrieval.
+        """
+        start_time = time.time()
         logger.debug(f"Retrieving context for query: {query[:100]}")
 
-        # Search for relevant documents
-        search_results = self.store.search(
-            query_text=query,
+        # Use hybrid search service for unified retrieval
+        hybrid_results = await self.hybrid_search.search(
+            query=query,
             n_results=max_documents,
-            where=metadata_filter
+            metadata_filter=metadata_filter,
+            query_type=None  # Auto-classify
         )
 
+        # Convert to SourceDocument format
         sources = []
-        for result in search_results:
+        for result in hybrid_results:
             sources.append(SourceDocument(
                 document_id=result.document.id,
                 content_snippet=result.document.content[:500],
-                metadata=result.document.metadata,
+                metadata={
+                    **result.document.metadata,
+                    "search_source": result.source,
+                    "vector_rank": result.vector_rank,
+                    "graph_rank": result.graph_rank,
+                },
                 relevance_score=result.score
             ))
 
-        logger.debug(f"Retrieved {len(sources)} source documents")
+        total_time = time.time() - start_time
+        logger.info(
+            f"Hybrid context retrieval completed in {total_time:.3f}s: "
+            f"{len(sources)} source documents (vector+graph fusion)"
+        )
         return sources
 
     def _build_context_window(
@@ -72,6 +116,7 @@ class ConversationService:
         model: str = "gpt-3.5-turbo"
     ) -> str:
         """Build context window with token budget."""
+        start_time = time.time()
         logger.debug(f"Building context window with max {max_tokens} tokens")
 
         # Use context builder for token management
@@ -98,8 +143,120 @@ class ConversationService:
             current_tokens += tokens
 
         context = "\n".join(context_parts)
-        logger.info(f"Built context with {current_tokens} tokens from {len(context_parts)} sources")
+        build_time = time.time() - start_time
+        logger.info(f"Built context in {build_time:.3f}s: {current_tokens} tokens from {len(context_parts)} sources")
         return context
+
+    async def _execute_tool_calls(
+        self,
+        tool_calls: List[Dict[str, Any]]
+    ) -> List[Message]:
+        """Execute tool calls and return tool response messages."""
+        start_time = time.time()
+        tool_messages = []
+
+        for tool_call in tool_calls:
+            tool_name = tool_call["function"]["name"]
+            tool_id = tool_call["id"]
+
+            try:
+                # Parse arguments
+                arguments_str = tool_call["function"]["arguments"]
+                if isinstance(arguments_str, str):
+                    arguments = json.loads(arguments_str)
+                else:
+                    arguments = arguments_str
+
+                logger.info(f"Executing tool: {tool_name} with args: {arguments}")
+
+                # Execute tool via registry
+                tool_exec_start = time.time()
+                result = await self.tool_registry.execute_tool(tool_name, **arguments)
+                tool_exec_time = time.time() - tool_exec_start
+
+                # Format result
+                if result.success:
+                    content = json.dumps(result.data, default=str)
+                    logger.info(f"Tool {tool_name} succeeded in {tool_exec_time:.3f}s: {content[:100]}...")
+                else:
+                    content = json.dumps({"error": result.error})
+                    logger.warning(f"Tool {tool_name} failed after {tool_exec_time:.3f}s: {result.error}")
+
+                # Create tool response message
+                tool_messages.append(Message(
+                    role="tool",
+                    content=content,
+                    tool_call_id=tool_id,
+                    name=tool_name
+                ))
+
+            except Exception as e:
+                logger.error(f"Error executing tool {tool_name}: {e}", exc_info=True)
+                tool_messages.append(Message(
+                    role="tool",
+                    content=json.dumps({"error": str(e)}),
+                    tool_call_id=tool_id,
+                    name=tool_name
+                ))
+
+        total_time = time.time() - start_time
+        logger.info(f"Executed {len(tool_calls)} tool calls in {total_time:.3f}s")
+        return tool_messages
+
+    async def _run_agent_loop(
+        self,
+        messages: List[Message],
+        completion_config: CompletionConfig,
+        max_iterations: Optional[int] = None
+    ) -> Tuple[str, Dict[str, Any]]:
+        """Run the agent loop with tool execution until completion."""
+        if max_iterations is None:
+            max_iterations = self.config.tools.max_iterations
+
+        iteration = 0
+        total_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+
+        while iteration < max_iterations:
+            iteration += 1
+            logger.info(f"Agent loop iteration {iteration}/{max_iterations}")
+
+            # Call LLM
+            llm_start = time.time()
+            response = await self.llm_client.complete(messages, completion_config)
+            llm_time = time.time() - llm_start
+            logger.debug(f"LLM completion took {llm_time:.3f}s")
+
+            # Update token usage
+            if response.usage:
+                for key in total_usage:
+                    total_usage[key] += response.usage.get(key, 0)
+
+            # Check if there are tool calls
+            if response.tool_calls and len(response.tool_calls) > 0:
+                logger.info(f"Model requested {len(response.tool_calls)} tool calls")
+
+                # Add assistant message with tool calls
+                assistant_message = Message(
+                    role="assistant",
+                    content=response.content,
+                    tool_calls=[ToolCall(**tc) for tc in response.tool_calls]
+                )
+                messages.append(assistant_message)
+
+                # Execute tools
+                tool_results = await self._execute_tool_calls(response.tool_calls)
+                messages.extend(tool_results)
+
+                # Continue loop
+                continue
+
+            # No tool calls - return final response
+            logger.info(f"Agent loop completed after {iteration} iterations")
+            return response.content or "", total_usage
+
+        # Max iterations reached
+        logger.warning(f"Agent loop reached max iterations ({max_iterations})")
+        return response.content or "Maximum iterations reached", total_usage
 
     async def chat_with_index(
         self,
@@ -143,25 +300,45 @@ class ConversationService:
                 content=msg.content
             ))
 
-        # Call LLM
+        # Prepare completion config
         completion_config = CompletionConfig(
             model=model,
             temperature=request.temperature,
             max_tokens=self.config.llm.completion.max_tokens
         )
 
-        response = await self.llm_client.complete(llm_messages, completion_config)
+        # Add tool schemas if tools are enabled
+        if self.config.tools.enabled and self.tool_registry:
+            completion_config.tools = self.tool_registry.get_tool_schemas()
+            completion_config.tool_choice = "auto"
+            logger.info(f"Tools enabled: {len(completion_config.tools)} tools available")
 
-        # Prepare token usage stats
-        token_stats = {
-            "prompt_tokens": response.usage.get("prompt_tokens", 0) if response.usage else 0,
-            "completion_tokens": response.usage.get("completion_tokens", 0) if response.usage else 0,
-            "total_tokens": response.usage.get("total_tokens", 0) if response.usage else 0,
-            "context_tokens": self.context_builder.count_tokens(context)
-        }
+            # Run agent loop with tool execution
+            response_content, token_stats = await self._run_agent_loop(
+                llm_messages,
+                completion_config
+            )
 
-        logger.info(f"Chat completed. Tokens used: {token_stats['total_tokens']}")
-        return response.content, sources if request.include_sources else [], token_stats
+            # Add context tokens to stats
+            token_stats["context_tokens"] = self.context_builder.count_tokens(context)
+
+            logger.info(f"Agent chat completed. Tokens used: {token_stats['total_tokens']}")
+            return response_content, sources if request.include_sources else [], token_stats
+
+        else:
+            # Standard completion without tools
+            response = await self.llm_client.complete(llm_messages, completion_config)
+
+            # Prepare token usage stats
+            token_stats = {
+                "prompt_tokens": response.usage.get("prompt_tokens", 0) if response.usage else 0,
+                "completion_tokens": response.usage.get("completion_tokens", 0) if response.usage else 0,
+                "total_tokens": response.usage.get("total_tokens", 0) if response.usage else 0,
+                "context_tokens": self.context_builder.count_tokens(context)
+            }
+
+            logger.info(f"Chat completed. Tokens used: {token_stats['total_tokens']}")
+            return response.content, sources if request.include_sources else [], token_stats
 
     async def chat_with_paper(
         self,

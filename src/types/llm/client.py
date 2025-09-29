@@ -35,7 +35,7 @@ class LLMClient(ABC):
         pass
 
     @abstractmethod
-    async def health_check(self) -> bool:
+    async def health_check(self, model: Optional[str] = None) -> bool:
         pass
 
     @abstractmethod

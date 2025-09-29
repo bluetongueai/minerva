@@ -1,0 +1,13 @@
+use_default_settings: true
+
+server:
+  bind_address: "0.0.0.0"
+  secret_key: "secret"
+
+search:
+  formats:
+    - html
+    - json
+
+general:
+  default_doi_resolver: "oadoi.org"

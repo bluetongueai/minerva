@@ -1,0 +1,75 @@
+services:
+  arangodb:
+    image: arangodb:latest
+    container_name: minerva-arangodb
+    environment:
+      - ARANGO_ROOT_PASSWORD=changeme
+      - ARANGO_NO_AUTH=0
+    ports:
+      - "8529:8529"
+    volumes:
+      - arangodb_data:/var/lib/arangodb3
+      - arangodb_apps:/var/lib/arangodb3-apps
+    networks:
+      - minerva-network
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:8529/_api/version"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  searxng:
+    image: docker.io/searxng/searxng:latest
+    container_name: minerva-searxng
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./config/searxng:/etc/searxng
+      - searxng_data:/var/cache/searxng
+    networks:
+      - minerva-network
+    restart: unless-stopped
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: minerva-api
+    environment:
+      # ArangoDB connection settings
+      - ARANGO_HOST=arangodb
+      - ARANGO_PORT=8529
+      - ARANGO_USER=root
+      - ARANGO_PASSWORD=changeme
+      - ARANGO_DATABASE=minerva
+      - ARANGO_URL=http://arangodb:8529
+
+      # SearXNG connection settings
+      - ARXIV_RAG_SEARX__URL=http://searxng:8080
+
+      # Application settings (override as needed)
+      - LOG_LEVEL=INFO
+      - API_HOST=0.0.0.0
+      - API_PORT=8000
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/app/data
+      - ./src:/app/src
+    networks:
+      - minerva-network
+    depends_on:
+      arangodb:
+        condition: service_healthy
+      searxng:
+        condition: service_started
+    restart: unless-stopped
+
+networks:
+  minerva-network:
+    driver: bridge
+
+volumes:
+  arangodb_data:
+  arangodb_apps:
+  searxng_data:

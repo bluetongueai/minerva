@@ -1,0 +1,366 @@
+#!/usr/bin/env python3
+"""
+Reprocess all existing documents through the default pipeline.
+
+This script:
+1. Fetches all documents from ChromaDB vector store
+2. Reconstructs Paper objects from stored metadata
+3. Runs them through the full default pipeline (idempotent)
+4. Updates both ChromaDB and ArangoDB with enriched data
+
+Use this when:
+- Adding new pipeline stages (e.g., entity extraction)
+- Updating extraction logic
+- Regenerating embeddings with different models
+- Rebuilding the knowledge graph
+
+All pipeline stages are idempotent, so this can be run multiple times safely.
+"""
+
+import asyncio
+import sys
+import time
+from pathlib import Path
+from typing import List
+
+# Add src to path
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
+from src.config import get_config
+from src.storage.chromadb_store import ChromaDBStore
+from src.storage.arangodb_store import ArangoDBGraphStore
+from src.clients.factory import LLMClientFactory
+from src.types.documents.paper import Paper
+from src.types.document import Document
+from src.api.dependencies import create_default_pipeline
+from src.logger import get_logger
+
+logger = get_logger(__name__)
+
+
+def reconstruct_paper_from_document(doc: Document, pdf_extractor=None, fetcher=None) -> Paper:
+    """
+    Reconstruct a Paper object from a Document stored in ChromaDB.
+
+    If the document has a PDF path or ArXiv ID, re-extracts from source to get complete metadata.
+    Otherwise falls back to metadata reconstruction.
+
+    Args:
+        doc: Document from ChromaDB
+        pdf_extractor: Optional PDFExtractor for re-extraction
+        fetcher: Optional ArxivFetcher for re-fetching papers
+
+    Returns:
+        Paper object reconstructed from source or metadata
+    """
+    metadata = doc.metadata or {}
+
+    # Try to get fresh data from PDF or ArXiv if available
+    pdf_path = metadata.get("pdf_path") or metadata.get("pdf_url")
+    arxiv_id = metadata.get("arxiv_id")
+
+    # Option 1: Re-extract from saved PDF
+    if pdf_path and pdf_extractor:
+        try:
+            import os
+            if os.path.exists(pdf_path):
+                logger.info(f"Re-extracting document {doc.id} from PDF: {pdf_path}")
+                extracted_doc = pdf_extractor.extract_from_file(pdf_path)
+
+                # Parse authors from PDF metadata if available
+                pdf_authors = []
+                pdf_author_str = extracted_doc.metadata.get("author", "")
+                if pdf_author_str:
+                    # Try to split by common separators
+                    if "," in pdf_author_str:
+                        pdf_authors = [a.strip() for a in pdf_author_str.split(",")]
+                    elif ";" in pdf_author_str:
+                        pdf_authors = [a.strip() for a in pdf_author_str.split(";")]
+                    elif " and " in pdf_author_str.lower():
+                        pdf_authors = [a.strip() for a in pdf_author_str.replace(" and ", ",").split(",")]
+                    else:
+                        pdf_authors = [pdf_author_str.strip()]
+
+                # Get authors - prefer stored metadata if non-empty, otherwise use PDF authors
+                stored_authors = metadata.get("authors", [])
+                authors = stored_authors if stored_authors else pdf_authors
+
+                # Create Paper with extracted content but preserve original ID
+                paper = Paper(
+                    id=doc.id,  # Keep original ID
+                    content=extracted_doc.content,
+                    metadata={**extracted_doc.metadata, **metadata},  # Merge metadata
+                    embedding=doc.embedding,
+                    arxiv_id=arxiv_id,
+                    title=metadata.get("title", extracted_doc.metadata.get("title")),
+                    authors=authors,
+                    abstract=metadata.get("abstract", extracted_doc.metadata.get("abstract")),
+                    published_date=metadata.get("published_date"),
+                    categories=metadata.get("categories", []),
+                )
+                logger.debug(f"Successfully re-extracted from PDF with {len(paper.authors)} authors")
+            else:
+                logger.warning(f"PDF path in metadata doesn't exist: {pdf_path}")
+                paper = None
+        except Exception as e:
+            logger.warning(f"Failed to re-extract from PDF: {e}")
+            paper = None
+    else:
+        paper = None
+
+    # Option 2: Re-fetch from ArXiv if we have an ID
+    if paper is None and arxiv_id and fetcher:
+        try:
+            logger.info(f"Re-fetching document {doc.id} from ArXiv: {arxiv_id}")
+            fetched_paper = fetcher.fetch_by_id(arxiv_id)
+            if fetched_paper:
+                # Use fetched paper but preserve original doc ID and embedding
+                fetched_paper.id = doc.id
+                fetched_paper.embedding = doc.embedding
+                paper = fetched_paper
+                logger.debug(f"Successfully re-fetched from ArXiv with {len(paper.authors)} authors")
+        except Exception as e:
+            logger.warning(f"Failed to re-fetch from ArXiv: {e}")
+            paper = None
+
+    # Option 3: Fallback to metadata reconstruction
+    if paper is None:
+        logger.debug(f"Reconstructing document {doc.id} from metadata only")
+        # Reconstruct code_links from dicts
+        code_links = []
+        for link_data in metadata.get("code_links", []):
+            if isinstance(link_data, dict):
+                from src.types.documents.paper import CodeLink
+                code_links.append(CodeLink.from_dict(link_data))
+
+        # Reconstruct dataset_links from dicts
+        dataset_links = []
+        for link_data in metadata.get("dataset_links", []):
+            if isinstance(link_data, dict):
+                from src.types.documents.paper import DatasetLink
+                dataset_links.append(DatasetLink.from_dict(link_data))
+
+        # Reconstruct references from dicts
+        references = []
+        for ref_data in metadata.get("references", []):
+            if isinstance(ref_data, dict):
+                from src.types.documents.paper import Reference
+                references.append(Reference.from_dict(ref_data))
+
+        paper = Paper(
+            id=doc.id,
+            content=doc.content,
+            metadata=metadata,
+            embedding=doc.embedding,
+            arxiv_id=arxiv_id,
+            title=metadata.get("title"),
+            authors=metadata.get("authors", []),
+            abstract=metadata.get("abstract"),
+            published_date=metadata.get("published_date"),
+            categories=metadata.get("categories", []),
+            code_links=code_links,
+            dataset_links=dataset_links,
+            references=references,
+        )
+
+    return paper
+
+
+async def reprocess_all_documents(batch_size: int = 10, dry_run: bool = False):
+    """
+    Reprocess all documents through the default pipeline.
+
+    Args:
+        batch_size: Number of documents to process in each batch
+        dry_run: If True, only simulate processing without writing to stores
+    """
+    total_start = time.time()
+    logger.info("=" * 80)
+    logger.info("Starting document reprocessing")
+    logger.info("=" * 80)
+
+    # Load configuration
+    config_start = time.time()
+    config = get_config()
+    config_time = time.time() - config_start
+    logger.info(f"Loaded configuration: {config.app_name} in {config_time:.3f}s")
+
+    # Initialize stores
+    logger.info("Initializing ChromaDB store...")
+    chroma_init_start = time.time()
+    chroma_store = ChromaDBStore(
+        collection_name=config.vector_store.collection_name,
+        persist_directory=config.vector_store.persist_directory,
+    )
+    chroma_init_time = time.time() - chroma_init_start
+    logger.info(f"ChromaDB store initialized in {chroma_init_time:.3f}s")
+
+    # Initialize graph store if enabled
+    graph_store = None
+    if config.graph_store.enabled:
+        graph_init_start = time.time()
+        try:
+            logger.info("Initializing ArangoDB graph store...")
+            graph_store = ArangoDBGraphStore(config.graph_store)
+            graph_init_time = time.time() - graph_init_start
+            logger.info(f"ArangoDB graph store initialized in {graph_init_time:.3f}s")
+        except Exception as e:
+            graph_init_time = time.time() - graph_init_start
+            logger.error(f"Failed to initialize ArangoDB after {graph_init_time:.3f}s: {e}")
+            logger.warning("Continuing without graph functionality")
+
+    # Initialize LLM client
+    logger.info(f"Initializing LLM client: {config.llm.client.provider}")
+    llm_init_start = time.time()
+    llm_client = LLMClientFactory.create_client(config=config.llm.client)
+    llm_init_time = time.time() - llm_init_start
+    logger.info(f"LLM client initialized in {llm_init_time:.3f}s")
+
+    # Get total document count
+    total_docs = chroma_store.count()
+    logger.info(f"Found {total_docs} documents in ChromaDB")
+
+    if total_docs == 0:
+        logger.warning("No documents found to reprocess")
+        return
+
+    if dry_run:
+        logger.warning("DRY RUN MODE - No changes will be written to stores")
+
+    # Initialize PDF extractor and ArXiv fetcher for re-extraction
+    logger.info("Initializing PDF extractor and ArXiv fetcher for re-extraction...")
+    from src.storage.pdf_extractor import PDFExtractor
+    from src.fetchers.arxiv_fetcher import ArxivFetcher
+
+    pdf_extractor = PDFExtractor()
+    arxiv_fetcher = ArxivFetcher()
+
+    # Fetch all documents
+    logger.info("Fetching all documents from ChromaDB...")
+    fetch_start = time.time()
+    all_docs = chroma_store.list_all()
+    fetch_time = time.time() - fetch_start
+    logger.info(f"Retrieved {len(all_docs)} documents in {fetch_time:.3f}s")
+
+    # Reconstruct Paper objects (with re-extraction from PDF/ArXiv when possible)
+    logger.info("Reconstructing Paper objects from documents...")
+    reconstruct_start = time.time()
+    papers: List[Paper] = []
+    for doc in all_docs:
+        try:
+            paper = reconstruct_paper_from_document(doc, pdf_extractor, arxiv_fetcher)
+            papers.append(paper)
+        except Exception as e:
+            logger.error(f"Failed to reconstruct paper from document {doc.id}: {e}")
+            continue
+
+    reconstruct_time = time.time() - reconstruct_start
+    logger.info(f"Successfully reconstructed {len(papers)} Paper objects in {reconstruct_time:.3f}s")
+
+    if not papers:
+        logger.error("No papers could be reconstructed")
+        return
+
+    # Create pipeline (excluding IngestStage initially to avoid chunking issues)
+    logger.info("Building reprocessing pipeline...")
+    from src.storage.text_chunker import TextChunker
+    from src.storage.embedder import DocumentEmbedder
+
+    chunker = TextChunker(config.text_chunking)
+    embedder = DocumentEmbedder(llm_client, config.llm.embedding)
+
+    pipeline = create_default_pipeline(
+        store=chroma_store,
+        chunker=chunker,
+        embedder=embedder,
+        llm_client=llm_client,
+        config=config,
+        graph_store=graph_store,
+    )
+
+    logger.info(f"Pipeline created with {len(pipeline.stages)} stages")
+
+    # Process in batches
+    logger.info(f"Processing {len(papers)} papers in batches of {batch_size}...")
+    processed_count = 0
+    error_count = 0
+
+    # Create pipeline context with LLM client
+    from src.types.pipeline.context import PipelineContext
+    pipeline_context = PipelineContext()
+    pipeline_context.metadata["llm_client"] = llm_client
+
+    for i in range(0, len(papers), batch_size):
+        batch = papers[i : i + batch_size]
+        batch_num = (i // batch_size) + 1
+        total_batches = (len(papers) + batch_size - 1) // batch_size
+
+        logger.info(f"Processing batch {batch_num}/{total_batches} ({len(batch)} papers)")
+        batch_start = time.time()
+
+        try:
+            if not dry_run:
+                # Run through pipeline with context
+                processed_batch = await pipeline.execute(batch, context=pipeline_context)
+                batch_time = time.time() - batch_start
+                processed_count += len(processed_batch)
+                logger.info(
+                    f"Batch {batch_num}/{total_batches} complete in {batch_time:.3f}s: "
+                    f"{len(processed_batch)} papers processed ({batch_time/len(processed_batch):.3f}s per paper)"
+                )
+            else:
+                batch_time = time.time() - batch_start
+                logger.info(f"DRY RUN: Would process {len(batch)} papers ({batch_time:.3f}s)")
+                processed_count += len(batch)
+
+        except Exception as e:
+            batch_time = time.time() - batch_start
+            logger.error(f"Error processing batch {batch_num} after {batch_time:.3f}s: {e}")
+            error_count += len(batch)
+            continue
+
+    # Summary
+    total_time = time.time() - total_start
+    logger.info("=" * 80)
+    logger.info("Reprocessing complete!")
+    logger.info("=" * 80)
+    logger.info(f"Total documents: {total_docs}")
+    logger.info(f"Successfully processed: {processed_count}")
+    logger.info(f"Errors: {error_count}")
+    logger.info(f"Success rate: {(processed_count/total_docs)*100:.1f}%")
+    logger.info(f"Total time: {total_time:.3f}s ({total_time/60:.2f} minutes)")
+    if processed_count > 0:
+        logger.info(f"Average time per document: {total_time/processed_count:.3f}s")
+
+    # Close graph store connection
+    if graph_store:
+        graph_store.close()
+
+
+def main():
+    """Main entry point."""
+    import argparse
+
+    parser = argparse.ArgumentParser(
+        description="Reprocess all documents through the default pipeline"
+    )
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=10,
+        help="Number of documents to process per batch (default: 10)",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Simulate processing without writing to stores",
+    )
+
+    args = parser.parse_args()
+
+    # Run async reprocessing
+    asyncio.run(reprocess_all_documents(batch_size=args.batch_size, dry_run=args.dry_run))
+
+
+if __name__ == "__main__":
+    main()

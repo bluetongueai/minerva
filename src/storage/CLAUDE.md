@@ -100,6 +100,119 @@ results = await store.search(query="quantum computing", k=10)
 - `search_by_metadata()`: Metadata filtering
 - `upsert()`: Insert-or-update convenience
 
+### PDFStorage (`pdf_storage.py`)
+
+Unified PDF storage manager with deduplication and organization.
+
+**Key Features:**
+- Content-based deduplication using SHA256 hashing
+- Automatic file organization and naming
+- Hash-to-filename mapping for retrieval
+- Support for both path and bytes input
+
+**Usage:**
+```python
+pdf_storage = PDFStorage(base_dir="data/pdfs")
+
+# Store PDF from path
+stored_path = pdf_storage.store_pdf(
+    pdf_path="/path/to/paper.pdf",
+    arxiv_id="2301.00001"  # Optional identifier
+)
+
+# Store PDF from bytes
+stored_path = pdf_storage.store_pdf_bytes(
+    pdf_bytes=pdf_data,
+    arxiv_id="2301.00001"
+)
+
+# Retrieve by hash
+pdf_path = pdf_storage.get_pdf_path(content_hash="abc123...")
+```
+
+**Storage Structure:**
+```
+data/pdfs/
+├── 2301.00001.pdf
+├── 2301.00002.pdf
+└── .hash_map.json  # Maps content hashes to filenames
+```
+
+**Important Methods:**
+- `store_pdf()`: Store PDF from file path with deduplication
+- `store_pdf_bytes()`: Store PDF from bytes
+- `get_pdf_path()`: Retrieve PDF path by content hash
+- `_compute_hash()`: Calculate SHA256 hash for deduplication
+
+### ArangoDBGraphStore (`arangodb_store.py`)
+
+Graph database implementation for knowledge graph management using ArangoDB.
+
+**Key Features:**
+- Multi-collection graph structure (papers, authors, concepts)
+- Citation network tracking
+- Authorship relationships
+- Concept/topic associations
+- Related paper discovery
+- AQL query support for complex graph traversals
+
+**Graph Schema:**
+```
+Collections (Nodes):
+- papers: Paper documents with metadata
+- authors: Author entities
+- concepts: Technical concepts/topics
+
+Edge Collections:
+- cites: Citation relationships (paper → paper)
+- authored_by: Authorship (paper → author)
+- references_concept: Concept associations (paper → concept)
+- related_to: Related papers (paper → paper)
+```
+
+**Usage:**
+```python
+from src.storage.arangodb_store import ArangoDBGraphStore
+from src.config import GraphStoreConfig
+
+# Initialize store
+config = GraphStoreConfig(
+    host="localhost",
+    port=8529,
+    database="minerva",
+    username="root",
+    password="changeme"
+)
+graph_store = ArangoDBGraphStore(config)
+graph_store.connect()
+
+# Insert paper with relationships
+paper = Paper(arxiv_id="2301.00001", title="...", authors=["Author1"])
+graph_store.insert_paper(paper)
+
+# Query citations
+citations = graph_store.get_citations("2301.00001", depth=2)
+
+# Find papers by author
+papers = graph_store.get_papers_by_author("Author1")
+
+# Discover related papers by concepts
+related = graph_store.get_papers_by_concept("transformer", limit=10)
+
+# Find citation paths between papers
+path = graph_store.find_citation_path("2301.00001", "2301.00002")
+```
+
+**Important Methods:**
+- `connect()`: Establish database connection
+- `ensure_collections()`: Create graph schema
+- `insert_paper()`: Add paper node with all relationships
+- `get_citations()`: Retrieve papers cited by a paper
+- `get_papers_by_author()`: Find papers by author
+- `get_papers_by_concept()`: Find papers by concept/topic
+- `find_citation_path()`: Find shortest path between papers
+- `get_related_papers()`: Find related papers by multiple criteria
+
 ## Data Models
 
 ### Document

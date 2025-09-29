@@ -285,7 +285,7 @@ class DatasetExtractionStage(PipelineStage):
                 pattern = r'\b' + re.escape(alias) + r'\b'
                 if re.search(pattern, content, re.IGNORECASE):
                     # Check context to increase confidence
-                    context_pattern = rf'(?:dataset|corpus|benchmark|trained on|evaluated on|tested on|using)\s*{{0,10}}\b{re.escape(alias)}\b'
+                    context_pattern = rf'(?:dataset|corpus|benchmark|trained on|evaluated on|tested on|using)\s{{0,10}}\b{re.escape(alias)}\b'
                     has_context = bool(re.search(context_pattern, content, re.IGNORECASE))
 
                     description = f"Well-known dataset"

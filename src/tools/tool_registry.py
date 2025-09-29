@@ -7,7 +7,17 @@ from src.tools.get_document_tool import GetDocumentTool
 from src.tools.list_documents_tool import ListDocumentsTool
 from src.tools.metadata_search_tool import MetadataSearchTool
 from src.tools.update_document_tool import UpdateDocumentTool
+from src.tools.get_citations_tool import GetCitationsTool
+from src.tools.get_related_papers_tool import GetRelatedPapersTool
+from src.tools.find_citation_path_tool import FindCitationPathTool
+from src.tools.get_papers_by_author_tool import GetPapersByAuthorTool
+from src.tools.get_concept_papers_tool import GetConceptPapersTool
+from src.tools.fetch_paper_tool import FetchPaperTool
+from src.tools.web_search_tool import WebSearchTool
 from src.types.data_repository import DataRepository
+from src.clients.base_client import LLMClient
+from src.storage.pdf_storage import PDFStorage
+from src.config import get_config
 from src.logger import get_logger
 
 logger = get_logger(__name__)
@@ -16,26 +26,68 @@ logger = get_logger(__name__)
 class ToolRegistry:
     """Registry for managing available tools."""
 
-    def __init__(self, repository: DataRepository):
+    def __init__(
+        self,
+        repository: DataRepository,
+        graph_store=None,
+        llm_client: Optional[LLMClient] = None,
+        pdf_storage: Optional[PDFStorage] = None
+    ):
         """
         Initialize tool registry.
 
         Args:
             repository: ChromaDB repository instance
+            graph_store: Optional ArangoDB graph store for graph-based tools
+            llm_client: Optional LLM client for tools that need embeddings
+            pdf_storage: Optional PDF storage for tools that fetch papers
         """
         self.repository = repository
+        self.graph_store = graph_store
+        self.llm_client = llm_client
+        self.pdf_storage = pdf_storage
         self._tools: Dict[str, Tool] = {}
         self._initialize_tools()
 
     def _initialize_tools(self):
         """Initialize all available tools."""
+        # Document-based tools (always available)
         tools_to_register = [
             SearchTool(self.repository),
             GetDocumentTool(self.repository),
             ListDocumentsTool(self.repository),
             MetadataSearchTool(self.repository),
             UpdateDocumentTool(self.repository),
+            WebSearchTool(),  # Web search via SearXNG
         ]
+
+        # Graph-based tools (only if graph store is available)
+        if self.graph_store:
+            graph_tools = [
+                GetCitationsTool(self.graph_store),
+                GetRelatedPapersTool(self.graph_store),
+                FindCitationPathTool(self.graph_store),
+                GetPapersByAuthorTool(self.graph_store),
+                GetConceptPapersTool(self.graph_store),
+            ]
+            tools_to_register.extend(graph_tools)
+            logger.info(f"Graph store available, registering {len(graph_tools)} graph tools")
+
+        # Fetch paper tool (only if LLM client and Searx are available)
+        if self.llm_client:
+            config = get_config()
+            if config.searx.enabled:
+                try:
+                    fetch_tool = FetchPaperTool(
+                        repository=self.repository,
+                        llm_client=self.llm_client,
+                        searx_url=config.searx.url,
+                        pdf_storage=self.pdf_storage
+                    )
+                    tools_to_register.append(fetch_tool)
+                    logger.info("Searx enabled, registering FetchPaperTool")
+                except Exception as e:
+                    logger.warning(f"Failed to initialize FetchPaperTool: {e}")
 
         for tool in tools_to_register:
             self.register_tool(tool)

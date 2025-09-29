@@ -11,6 +11,27 @@
     "embedding_model": "text-embedding-ada-002"
   },
 
+  "graph_store": {
+    "enabled": true,
+    "host": "localhost",
+    "port": 8529,
+    "username": "root",
+    "password": "changeme",
+    "database": "minerva",
+    "url": null,
+    "graph_name": "paper_knowledge_graph",
+    "papers_collection": "papers",
+    "authors_collection": "authors",
+    "concepts_collection": "concepts",
+    "cites_collection": "cites",
+    "authored_by_collection": "authored_by",
+    "references_concept_collection": "references_concept",
+    "related_to_collection": "related_to",
+    "verify_ssl": true,
+    "timeout": 60,
+    "max_retries": 3
+  },
+
   "text_chunking": {
     "strategy": "recursive",
     "chunk_size": 1000,
@@ -95,5 +116,11 @@
     "file": null,
     "max_file_size": 10485760,
     "backup_count": 5
+  },
+
+  "tools": {
+    "enabled": true,
+    "max_iterations": 10,
+    "parallel_execution": false
   }
 }

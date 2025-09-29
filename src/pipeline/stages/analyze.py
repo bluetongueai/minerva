@@ -3,6 +3,7 @@
 from typing import List, Optional, Dict, Any
 from datetime import datetime
 import json
+import time
 
 from src.types.pipeline.stage import PipelineStage
 from src.types.pipeline.context import PipelineContext
@@ -20,7 +21,7 @@ from src.types.llm.message import Message
 from src.chat.prompt import Prompt
 from src.config import StructuredOutputConfig, CompletionConfig
 from src.logger import get_logger
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict
 from typing import List, Optional
 
 logger = get_logger(__name__)
@@ -28,26 +29,30 @@ logger = get_logger(__name__)
 
 # Pydantic models for structured output
 class KeyConceptModel(BaseModel):
+    model_config = ConfigDict(extra='forbid')
     name: str
     description: str
     importance: str = Field(pattern="^(primary|secondary|supporting)$")
 
 
 class ContributionModel(BaseModel):
+    model_config = ConfigDict(extra='forbid')
     title: str
     description: str
     contribution_type: str = Field(pattern="^(theoretical|empirical|methodological|application)$")
-    novelty_score: Optional[float] = Field(default=None, ge=0, le=1)
+    novelty_score: Optional[float] = None
 
 
 class TechnicalDetailModel(BaseModel):
+    model_config = ConfigDict(extra='forbid')
     name: str
     detail_type: str = Field(pattern="^(algorithm|model|framework|technique|metric)$")
     description: str
-    complexity: Optional[str] = Field(default=None, pattern="^(low|medium|high)$")
+    complexity: Optional[str] = None
 
 
 class RelatedWorkModel(BaseModel):
+    model_config = ConfigDict(extra='forbid')
     paper_title: str
     relationship: str = Field(pattern="^(extends|improves|challenges|applies|combines)$")
     description: str
@@ -56,6 +61,8 @@ class RelatedWorkModel(BaseModel):
 
 class PaperAnalysisOutput(BaseModel):
     """Structured output model for paper analysis."""
+    model_config = ConfigDict(extra='forbid')
+
     # Basic Information
     arxiv_id: Optional[str] = None
     title: Optional[str] = None
@@ -86,15 +93,15 @@ class PaperAnalysisOutput(BaseModel):
 
     # Impact and Metrics
     citation_count: Optional[int] = None
-    influence_score: Optional[float] = Field(default=None, ge=0, le=1)
-    readability_score: Optional[float] = Field(default=None, ge=0, le=1)
-    technical_depth: Optional[str] = Field(default=None, pattern="^(introductory|intermediate|advanced|expert)$")
+    influence_score: Optional[float] = None
+    readability_score: Optional[float] = None
+    technical_depth: Optional[str] = None
 
     # Practical Information
     has_code: bool = False
     has_datasets: bool = False
     has_experiments: bool = False
-    reproducibility_score: Optional[float] = Field(default=None, ge=0, le=1)
+    reproducibility_score: Optional[float] = None
     implementation_languages: List[str] = Field(default_factory=list)
     frameworks_used: List[str] = Field(default_factory=list)
 
@@ -143,6 +150,8 @@ class AnalyzeStage(PipelineStage):
         context: Optional[PipelineContext] = None
     ) -> List[Document]:
         """Analyze papers and generate structured overviews."""
+        stage_start = time.time()
+
         if not context:
             logger.warning("No pipeline context provided - cannot access LLM client")
             return documents
@@ -158,7 +167,10 @@ class AnalyzeStage(PipelineStage):
         processed_docs = []
 
         # Load prompt template
+        prompt_start = time.time()
         prompt = self._load_prompt()
+        prompt_time = time.time() - prompt_start
+        logger.debug(f"Loaded prompt template in {prompt_time:.3f}s")
 
         # Track analysis statistics
         analyzed_count = 0
@@ -183,10 +195,14 @@ class AnalyzeStage(PipelineStage):
                 continue
 
             try:
+                doc_start = time.time()
                 logger.debug(f"Analyzing paper: {arxiv_doc.arxiv_id or arxiv_doc.title}")
 
                 # Prepare the paper content for analysis
+                prep_start = time.time()
                 paper_content = self._prepare_paper_content(arxiv_doc)
+                prep_time = time.time() - prep_start
+                logger.debug(f"Prepared paper content in {prep_time:.3f}s ({len(paper_content)} chars)")
 
                 # Create messages for LLM
                 messages = [
@@ -203,7 +219,7 @@ class AnalyzeStage(PipelineStage):
                 # Configure structured output
                 output_config = StructuredOutputConfig(
                     schema_model=PaperAnalysisOutput,
-                    strict=True,
+                    strict=False,
                     max_retries=2
                 )
 
@@ -215,20 +231,30 @@ class AnalyzeStage(PipelineStage):
                 )
 
                 # Get structured analysis from LLM
+                llm_start = time.time()
                 analysis: PaperAnalysisOutput = await llm_client.complete_structured(
                     messages=messages,
                     output_config=output_config,
                     completion_config=completion_config
                 )
+                llm_time = time.time() - llm_start
+                logger.debug(f"LLM analysis completed in {llm_time:.3f}s")
 
                 # Create overview document from analysis
+                overview_start = time.time()
                 overview = self._create_overview_from_analysis(arxiv_doc, analysis)
+                overview_time = time.time() - overview_start
+                logger.debug(f"Created overview in {overview_time:.3f}s")
 
                 # Return the overview document instead of the original
                 processed_docs.append(overview)
 
+                doc_time = time.time() - doc_start
                 analyzed_count += 1
-                logger.info(f"Successfully analyzed: {arxiv_doc.arxiv_id or arxiv_doc.title}")
+                logger.info(
+                    f"Successfully analyzed {arxiv_doc.arxiv_id or arxiv_doc.title} in {doc_time:.3f}s "
+                    f"(prep={prep_time:.3f}s, llm={llm_time:.3f}s, overview={overview_time:.3f}s)"
+                )
 
             except Exception as e:
                 error_msg = f"Failed to analyze document {arxiv_doc.arxiv_id}: {str(e)}"
@@ -239,17 +265,20 @@ class AnalyzeStage(PipelineStage):
                 failed_count += 1
 
         # Store analysis statistics in context
+        stage_time = time.time() - stage_start
         if context:
             context.set_stage_output(self.name, {
                 "analyzed": analyzed_count,
                 "skipped": skipped_count,
                 "failed": failed_count,
-                "total": len(documents)
+                "total": len(documents),
+                "total_time": stage_time
             })
 
         logger.info(
-            f"Analysis complete: {analyzed_count} analyzed, "
-            f"{skipped_count} skipped, {failed_count} failed"
+            f"Analysis complete in {stage_time:.3f}s: {analyzed_count} analyzed, "
+            f"{skipped_count} skipped, {failed_count} failed "
+            f"(avg {stage_time/max(analyzed_count, 1):.3f}s per document)"
         )
 
         return processed_docs
@@ -321,8 +350,8 @@ class AnalyzeStage(PipelineStage):
         overview.topics = analysis.topics
         overview.tags = analysis.tags
 
-        # Copy analysis
-        overview.executive_summary = analysis.executive_summary
+        # Copy analysis - use executive_summary from analysis, fallback to original abstract
+        overview.executive_summary = analysis.executive_summary or arxiv_doc.abstract
         overview.problem_statement = analysis.problem_statement
         overview.approach = analysis.approach
         overview.main_results = analysis.main_results

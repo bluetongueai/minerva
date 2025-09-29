@@ -9,10 +9,22 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 import uvicorn
 
+# Load config first before any other imports
+from src.config import get_config
+_config = get_config()
+
+# Initialize logger with config values
+from src.logger import setup_logger, get_logger
+setup_logger(
+    level=_config.logging.level,
+    log_file=_config.logging.file,
+    rotation=f"{_config.logging.max_file_size // (1024 * 1024)} MB",
+    retention=f"{_config.logging.backup_count} days"
+)
+
+# Now import everything else
 from src.api.routes import routers
 from src.api.models import ErrorResponse
-from src.config import get_config
-from src.logger import get_logger
 
 # Suppress multiprocessing resource tracker warnings from uvicorn's watchfiles in dev
 warnings.filterwarnings("ignore", message=".*resource_tracker.*leaked semaphore.*")
@@ -34,11 +46,10 @@ async def lifespan(app: FastAPI):
 
     # Clean up ChromaDB resources to prevent semaphore leaks
     try:
-        from src.api.dependencies import get_chromadb_store
-        # Access the cached singleton if it exists
-        if get_chromadb_store.cache_info().currsize > 0:
-            store = get_chromadb_store.__wrapped__()
-            store.close()
+        from src.api.dependencies import _chromadb_store_instance
+        if _chromadb_store_instance is not None:
+            logger.debug("Closing ChromaDB store")
+            _chromadb_store_instance.close()
     except Exception as e:
         logger.warning(f"Error during ChromaDB cleanup: {e}")
 

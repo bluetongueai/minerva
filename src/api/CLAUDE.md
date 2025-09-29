@@ -232,13 +232,14 @@ This design allows:
 
 Documents can be processed through the pipeline system:
 
-1. **Reference Extraction** - Extract bibliographic citations (Paper only)
-2. **Code Extraction** - Find GitHub/code repository links (Paper only)
-3. **Dataset Extraction** - Identify dataset references (Paper only)
-4. **Analysis Stage** - Generate structured overview (Paper → PaperOverview)
-5. **Chunking** - Split into semantic chunks (all documents)
-6. **Embedding** - Generate vector embeddings (all documents)
-7. **Storage** - Persist to ChromaDB (all as Document)
+1. **Fetch ArXiv Stage** - Download papers from ArXiv (external source)
+2. **Reference Extraction** - Extract bibliographic citations (Paper only)
+3. **Code Extraction** - Find GitHub/code repository links (Paper only)
+4. **Dataset Extraction** - Identify dataset references (Paper only)
+5. **Analyze Stage** - Generate structured PaperOverview using LLM analysis (Paper → PaperOverview)
+6. **Chunk Stage** - Split documents into semantic chunks (all documents)
+7. **Embed Stage** - Generate vector embeddings (all documents)
+8. **Ingest Stage** - Persist documents to ChromaDB (assumes documents are already chunked and embedded)
 
 Controlled via `PipelineConfig` in requests. Pipeline stages handle type checking internally.
 

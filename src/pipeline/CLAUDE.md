@@ -22,10 +22,16 @@ The pipeline system provides a flexible, modular framework for processing docume
 - **LambdaStage**: Applies arbitrary functions to documents
 
 #### Specialized Processing Stages
-- **IngestStage** (`stages/ingest.py`): Ingests documents into storage with chunking and embeddings
+- **ChunkStage** (`stages/chunk.py`): Chunks documents into smaller pieces using TextChunker
+- **EmbedStage** (`stages/embed.py`): Generates embeddings for documents using LLM clients
+- **IngestStage** (`stages/ingest.py`): Stores documents in vector database (assumes documents are already chunked and embedded)
+- **AnalyzeStage** (`stages/analyze.py`): Uses LLMs to generate structured PaperOverview from Paper documents
+- **FetchArxivStage** (`stages/fetch_arxiv.py`): Fetches papers from ArXiv API and downloads PDFs
 - **ReferenceExtractionStage** (`stages/references.py`): Extracts bibliographic references and citations
 - **CodeExtractionStage** (`stages/code.py`): Identifies code repositories and implementations
 - **DatasetExtractionStage** (`stages/dataset.py`): Extracts dataset references and links
+- **EntityExtractionStage** (`stages/entity_extraction.py`): Extracts named entities (authors, concepts, organizations, tools) for knowledge graph construction
+- **GraphIngestStage** (`stages/graph_ingest.py`): Ingests papers and relationships into ArangoDB knowledge graph
 - **LambdaStage** (`stages/lambda.py`): Flexible stage for custom transformations
 
 ## Usage Examples
@@ -34,16 +40,18 @@ The pipeline system provides a flexible, modular framework for processing docume
 
 ```python
 from src.pipeline import Pipeline, PipelineBuilder
-from src.pipeline.stages import IngestStage
+from src.pipeline.stages import ChunkStage, EmbedStage, IngestStage
 
-# Using PipelineBuilder
+# Using PipelineBuilder with full processing
 pipeline = (
     PipelineBuilder()
     .named("research-paper-pipeline")
     .add(ReferenceExtractionStage())
     .add(CodeExtractionStage())
     .add(DatasetExtractionStage())
-    .add(IngestStage(storage_engine))
+    .add(ChunkStage())  # Chunk documents
+    .add(EmbedStage(llm_client))  # Generate embeddings
+    .add(IngestStage(storage_engine))  # Store in vector DB
     .build()
 )
 
@@ -51,7 +59,10 @@ pipeline = (
 pipeline = Pipeline([
     ReferenceExtractionStage(),
     CodeExtractionStage(),
-    DatasetExtractionStage()
+    DatasetExtractionStage(),
+    ChunkStage(),
+    EmbedStage(llm_client),
+    IngestStage(storage_engine)
 ])
 ```
 
@@ -109,13 +120,70 @@ async_stage = LambdaStage(
 )
 ```
 
+### AnalyzeStage for Paper Analysis
+
+```python
+from src.pipeline.stages.analyze import AnalyzeStage
+from src.clients.factory import create_client
+
+# Create LLM client for analysis
+client = create_client("openai", model="gpt-4")
+
+# Create analysis stage
+analyze_stage = AnalyzeStage(
+    client=client,
+    prompt_file="path/to/analysis_prompt.txt",  # Optional
+    name="PaperAnalysis"
+)
+
+# Use in pipeline
+pipeline = (
+    PipelineBuilder()
+    .add(FetchArxivStage())  # Fetch Paper documents
+    .add(analyze_stage)       # Transform Paper → PaperOverview
+    .add(ChunkStage())        # Chunk the PaperOverview content
+    .add(EmbedStage(llm_client))  # Generate embeddings
+    .add(IngestStage(data_repository))  # Store in vector DB
+    .build()
+)
+
+# Process papers
+papers = [Paper(arxiv_id="2301.00001", ...)]
+overviews = await pipeline.process(papers)
+```
+
+### FetchArxivStage for Paper Retrieval
+
+```python
+from src.pipeline.stages.fetch_arxiv import FetchArxivStage
+from src.fetchers.arxiv_fetcher import ArxivFetcher
+from src.storage.pdf_storage import PDFStorage
+
+# Create fetcher and storage
+fetcher = ArxivFetcher()
+pdf_storage = PDFStorage(base_dir="data/pdfs")
+
+# Create fetch stage
+fetch_stage = FetchArxivStage(
+    fetcher=fetcher,
+    pdf_storage=pdf_storage,
+    name="ArxivFetcher"
+)
+
+# Use in pipeline to fetch papers by ID
+arxiv_ids = ["2301.00001", "2301.00002"]
+papers = await fetch_stage.process_ids(arxiv_ids)
+```
+
 ## Document Types
 
-The pipeline primarily works with **ArxivDocument** which extends the base Document class with research-specific fields:
+### Paper (`src/types/documents/paper.py`)
+
+The pipeline primarily works with **Paper** which extends the base Document class with research-specific fields:
 
 ```python
 @dataclass
-class ArxivDocument(Document):
+class Paper(Document):
     arxiv_id: str
     title: str
     authors: List[str]
@@ -125,12 +193,63 @@ class ArxivDocument(Document):
     code_links: List[CodeLink]
     dataset_links: List[DatasetLink]
     references: List[Reference]
+    pdf_path: Optional[str]  # Local path to PDF when fetched
 ```
 
 Supporting data classes:
 - **CodeLink**: Repository URLs and code resources
 - **DatasetLink**: Dataset references with platform information
 - **Reference**: Bibliographic citations with ArXiv/DOI identifiers
+
+### PaperOverview (`src/types/documents/overview.py`)
+
+Generated by **AnalyzeStage** via LLM analysis of Paper documents. Contains structured research metadata:
+
+```python
+@dataclass
+class PaperOverview(Document):
+    # Core metadata
+    title: str
+    authors: List[str]
+    publication_date: Optional[str]
+    arxiv_id: Optional[str]
+    doi: Optional[str]
+    categories: List[str]
+
+    # Content analysis
+    abstract: str
+    tldr: str
+    key_concepts: List[str]
+    main_contributions: List[str]
+
+    # Technical details
+    methodology: str
+    datasets_used: List[str]
+    models_architectures: List[str]
+    evaluation_metrics: List[str]
+    results_summary: str
+
+    # Relationships
+    related_works: List[str]
+    citations_to: List[str]
+    builds_upon: List[str]
+
+    # Resources
+    code_repositories: List[str]
+    supplementary_materials: List[str]
+
+    # Impact metrics
+    novelty_score: Optional[float]
+    reproducibility_score: Optional[float]
+    practical_applicability: Optional[float]
+    confidence_score: Optional[float]
+    clarity_score: Optional[float]
+
+    # Metadata
+    extraction_timestamp: str
+    llm_model_used: str
+    prompt_version: str
+```
 
 ## Stage Implementation Guide
 
@@ -241,6 +360,22 @@ if context:
 - Dataset platforms (Kaggle, HuggingFace, Zenodo)
 - Custom dataset mentions in context
 - Dataset URLs and download links
+
+### Entity Extraction for Knowledge Graphs
+- Authors (from Paper.authors field)
+- Technical concepts and methods (transformers, CNNs, etc.)
+- Organizations (universities, research labs)
+- Software tools (PyTorch, TensorFlow, etc.)
+- Pattern-based extraction with known concept dictionaries
+- Regex patterns for technical terms
+
+### Knowledge Graph Ingestion
+- Paper nodes with full metadata
+- Author nodes with authorship edges
+- Concept nodes with reference edges
+- Citation edges from extracted references
+- Organization and tool relationships
+- Automatic entity deduplication
 
 ## Configuration
 

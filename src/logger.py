@@ -84,8 +84,5 @@ def get_logger(name: Optional[str] = None):
     return logger
 
 
-# Initialize with default settings when module is imported
-setup_logger()
-
 # Export the main logger instance for direct use
 __all__ = ["logger", "setup_logger", "get_logger"]

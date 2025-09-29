@@ -122,6 +122,8 @@ class CompletionConfig(BaseModel):
     stream: bool = Field(default=False, description="Stream the response")
     seed: Optional[int] = Field(default=None, description="Random seed for reproducibility")
     response_format: Optional[Dict[str, Any]] = Field(default=None, description="Response format specification")
+    tools: Optional[List[Dict[str, Any]]] = Field(default=None, description="Available tools for the model to use")
+    tool_choice: Optional[Union[str, Dict[str, Any]]] = Field(default=None, description="Tool choice strategy")
 
 
 class EmbeddingConfig(BaseModel):
@@ -195,6 +197,86 @@ class LoggingConfig(BaseModel):
     backup_count: int = Field(default=5, description="Number of backup log files to keep")
 
 
+class ToolsConfig(BaseModel):
+    """Configuration for tool usage in conversations."""
+
+    enabled: bool = Field(default=True, description="Enable tool usage in conversations")
+    max_iterations: int = Field(default=10, ge=1, le=20, description="Maximum tool execution iterations")
+    parallel_execution: bool = Field(default=False, description="Execute multiple tools in parallel")
+
+
+class SearxConfig(BaseModel):
+    """Searx server configuration."""
+
+    enabled: bool = Field(default=True, description="Enable Searx integration")
+    url: str = Field(default="http://localhost:8080", description="Searx server URL")
+    timeout: int = Field(default=60, description="Request timeout in seconds")
+
+
+class GraphStoreConfig(BaseModel):
+    """ArangoDB graph store configuration settings."""
+
+    enabled: bool = Field(default=True, description="Enable graph store functionality")
+    host: str = Field(default="localhost", description="ArangoDB host")
+    port: int = Field(default=8529, description="ArangoDB port")
+    username: str = Field(default="root", description="ArangoDB username")
+    password: str = Field(default="changeme", description="ArangoDB password")
+    database: str = Field(default="minerva", description="ArangoDB database name")
+    url: Optional[str] = Field(default=None, description="Full ArangoDB URL (overrides host/port)")
+
+    # Graph configuration
+    graph_name: str = Field(default="paper_knowledge_graph", description="Name of the graph")
+
+    # Collection names
+    papers_collection: str = Field(default="papers", description="Papers document collection")
+    authors_collection: str = Field(default="authors", description="Authors document collection")
+    concepts_collection: str = Field(default="concepts", description="Concepts document collection")
+
+    # Edge collection names
+    cites_collection: str = Field(default="cites", description="Citation edge collection")
+    authored_by_collection: str = Field(default="authored_by", description="Authorship edge collection")
+    references_concept_collection: str = Field(default="references_concept", description="Concept reference edge collection")
+    related_to_collection: str = Field(default="related_to", description="Related papers edge collection")
+
+    # Connection settings
+    verify_ssl: bool = Field(default=True, description="Verify SSL certificates")
+    timeout: int = Field(default=60, description="Request timeout in seconds")
+    max_retries: int = Field(default=3, description="Maximum retry attempts")
+
+
+class HybridSearchConfig(BaseModel):
+    """Hybrid search configuration for combining vector and graph retrieval."""
+
+    enabled: bool = Field(default=True, description="Enable hybrid search (requires graph store)")
+    fusion_method: str = Field(
+        default="rrf",
+        description="Result fusion method: 'rrf' (Reciprocal Rank Fusion) or 'weighted'"
+    )
+    vector_weight: float = Field(
+        default=0.6,
+        ge=0.0,
+        le=1.0,
+        description="Weight for vector search results (used in weighted fusion)"
+    )
+    graph_weight: float = Field(
+        default=0.4,
+        ge=0.0,
+        le=1.0,
+        description="Weight for graph search results (used in weighted fusion)"
+    )
+    rrf_k: int = Field(
+        default=60,
+        ge=1,
+        description="K constant for Reciprocal Rank Fusion algorithm"
+    )
+    default_n_results: int = Field(
+        default=10,
+        ge=1,
+        le=100,
+        description="Default number of results to return"
+    )
+
+
 class AppConfig(BaseModel):
     """Main application configuration."""
 
@@ -205,12 +287,16 @@ class AppConfig(BaseModel):
 
     # Sub-configurations
     vector_store: VectorStoreConfig = Field(default_factory=VectorStoreConfig)
+    graph_store: GraphStoreConfig = Field(default_factory=GraphStoreConfig)
+    hybrid_search: HybridSearchConfig = Field(default_factory=HybridSearchConfig)
     text_chunking: TextChunkingConfig = Field(default_factory=TextChunkingConfig)
     llm: LLMConfig = Field(default_factory=LLMConfig)
     processing: ProcessingConfig = Field(default_factory=ProcessingConfig)
     arxiv: ArxivConfig = Field(default_factory=ArxivConfig)
     api: APIConfig = Field(default_factory=APIConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
+    tools: ToolsConfig = Field(default_factory=ToolsConfig)
+    searx: SearxConfig = Field(default_factory=SearxConfig)
 
 
 class ConfigManager:
@@ -256,7 +342,10 @@ class ConfigManager:
         if config_path.exists():
             try:
                 json_config = config_from_json(str(config_path), read_from_file=True)
-                config_dict.update(self._to_dict(json_config))
+                json_dict = self._to_dict(json_config)
+                # Expand environment variable placeholders in JSON values
+                self._expand_env_vars(json_dict)
+                config_dict.update(json_dict)
             except Exception as e:
                 print(f"Warning: Could not load config from {self.config_file}: {e}")
 
@@ -287,14 +376,46 @@ class ConfigManager:
         """
         result = {}
         for key in config.keys():
-            value = config.get(key)
+            # Use bracket notation instead of .get() to access nested Configuration objects
+            try:
+                value = config[key]
+            except (KeyError, TypeError):
+                value = config.get(key)
+
             if isinstance(value, Configuration):
+                # Recursively convert nested Configuration objects
                 nested = self._to_dict(value)
-                if nested:  # Only include non-empty nested dicts
-                    result[key] = nested
-            elif value is not None:  # Skip None values
+                result[key] = nested
+            elif isinstance(value, dict):
+                # Already a dict, use as-is
                 result[key] = value
+            elif value is not None:
+                result[key] = value
+
         return result
+
+    def _expand_env_vars(self, config_dict: Dict[str, Any]) -> None:
+        """
+        Recursively expand environment variable placeholders in config values.
+
+        Args:
+            config_dict: Dictionary to expand environment variables in
+        """
+        import re
+
+        for key, value in config_dict.items():
+            if isinstance(value, dict):
+                self._expand_env_vars(value)
+            elif isinstance(value, str):
+                # Match ${VAR_NAME} or $VAR_NAME patterns
+                def replace_env_var(match):
+                    var_name = match.group(1)
+                    return os.environ.get(var_name, match.group(0))
+
+                # Replace ${VAR_NAME} patterns
+                config_dict[key] = re.sub(r'\$\{([^}]+)\}', replace_env_var, value)
+                # Replace $VAR_NAME patterns (word boundary)
+                config_dict[key] = re.sub(r'\$(\w+)', replace_env_var, config_dict[key])
 
     def _deep_merge(self, base: Dict[str, Any], updates: Dict[str, Any]) -> None:
         """
@@ -499,6 +620,7 @@ def create_default_config_file(path: str = "./config.json"):
 __all__ = [
     "AppConfig",
     "VectorStoreConfig",
+    "GraphStoreConfig",
     "TextChunkingConfig",
     "LLMConfig",
     "LLMClientConfig",
@@ -509,6 +631,9 @@ __all__ = [
     "ProcessingConfig",
     "APIConfig",
     "LoggingConfig",
+    "ToolsConfig",
+    "SearxConfig",
+    "ArxivConfig",
     "ConfigManager",
     "get_config",
     "get_config_manager",

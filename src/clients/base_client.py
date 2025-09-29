@@ -142,6 +142,21 @@ class BaseLLMClient(LLMClient):
 
             logger.trace(f"Response finish reason: {finish_reason}, Content length: {len(content) if content else 0}")
 
+            # Extract tool calls if present
+            tool_calls = None
+            if hasattr(response.choices[0].message, "tool_calls") and response.choices[0].message.tool_calls:
+                tool_calls = []
+                for tc in response.choices[0].message.tool_calls:
+                    tool_calls.append({
+                        "id": tc.id,
+                        "type": getattr(tc, "type", "function"),
+                        "function": {
+                            "name": tc.function.name,
+                            "arguments": tc.function.arguments
+                        }
+                    })
+                logger.debug(f"Extracted {len(tool_calls)} tool calls from response")
+
             usage = None
             if hasattr(response, "usage") and response.usage:
                 usage = {
@@ -158,7 +173,8 @@ class BaseLLMClient(LLMClient):
                 role="assistant",
                 finish_reason=finish_reason,
                 usage=usage,
-                metadata={"provider": self.config.provider.value}
+                metadata={"provider": self.config.provider.value},
+                tool_calls=tool_calls
             )
 
             logger.info(f"Completion successful for model: {config.model}")
@@ -290,8 +306,13 @@ class BaseLLMClient(LLMClient):
                 logger.trace(f"Received {len(response.data)} embeddings in batch {batch_num}")
 
                 for item in response.data:
-                    all_embeddings.append(item.embedding)
-                    logger.trace(f"Added embedding with dimension: {len(item.embedding)}")
+                    # Handle both dict and object responses from LiteLLM
+                    if isinstance(item, dict):
+                        embedding = item.get('embedding')
+                    else:
+                        embedding = item.embedding
+                    all_embeddings.append(embedding)
+                    logger.trace(f"Added embedding with dimension: {len(embedding)}")
 
                 if hasattr(response, "usage") and response.usage:
                     total_usage["prompt_tokens"] += response.usage.prompt_tokens
@@ -315,12 +336,29 @@ class BaseLLMClient(LLMClient):
             logger.debug(f"Error type: {type(e).__name__}, Provider: {self.config.provider.value}")
             raise
 
-    async def health_check(self) -> bool:
+    async def health_check(self, model: Optional[str] = None) -> bool:
         logger.info(f"Starting health check for {self.__class__.__name__}")
 
         try:
             test_message = [Message(role="user", content="test")]
-            test_model = self.get_supported_models()[0] if self.get_supported_models() else "gpt-3.5-turbo"
+
+            # Determine which model to use for health check
+            if model:
+                # Use explicitly provided model
+                test_model = model
+            else:
+                # Try to use a supported model
+                supported_models = self.get_supported_models()
+                if supported_models:
+                    test_model = supported_models[0]
+                else:
+                    # For providers without hardcoded model lists, skip health check
+                    # These providers (OLLAMA, LMSTUDIO, etc.) need explicit model configuration
+                    logger.warning(
+                        f"No supported models found for provider {self.config.provider.value}. "
+                        "Skipping health check. Provider will be marked as healthy by default."
+                    )
+                    return True
 
             logger.debug(f"Health check using model: {test_model}")
 

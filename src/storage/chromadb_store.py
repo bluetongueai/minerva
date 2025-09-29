@@ -16,6 +16,30 @@ from src.logger import get_logger
 
 logger = get_logger(__name__)
 
+
+def _sanitize_metadata(metadata: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Sanitize metadata to be compatible with ChromaDB.
+    ChromaDB only supports str, int, float, bool, and None values.
+    Lists and other complex types are converted to strings.
+    """
+    sanitized = {}
+    for key, value in metadata.items():
+        if value is None or isinstance(value, (str, int, float, bool)):
+            sanitized[key] = value
+        elif isinstance(value, list):
+            # Convert list to comma-separated string
+            sanitized[key] = ", ".join(str(v) for v in value)
+        elif isinstance(value, dict):
+            # Convert dict to JSON string
+            import json
+            sanitized[key] = json.dumps(value)
+        else:
+            # Convert other types to string
+            sanitized[key] = str(value)
+    return sanitized
+
+
 class ChromaDBStore(DataRepository):
     """Concrete implementation of ChromaDB repository."""
 
@@ -96,7 +120,7 @@ class ChromaDBStore(DataRepository):
         for doc in documents:
             ids.append(doc.id)
             contents.append(doc.content)
-            metadatas.append(doc.metadata)
+            metadatas.append(_sanitize_metadata(doc.metadata))
             if doc.embedding:
                 embeddings.append(doc.embedding)
 
@@ -130,7 +154,7 @@ class ChromaDBStore(DataRepository):
             update_params = {
                 "ids": [document_id],
                 "documents": [document.content],
-                "metadatas": [document.metadata]
+                "metadatas": [_sanitize_metadata(document.metadata)]
             }
 
             if document.embedding:
@@ -337,7 +361,7 @@ class ChromaDBStore(DataRepository):
         for doc in documents:
             ids.append(doc.id)
             contents.append(doc.content)
-            metadatas.append(doc.metadata)
+            metadatas.append(_sanitize_metadata(doc.metadata))
             if doc.embedding:
                 embeddings.append(doc.embedding)
 
