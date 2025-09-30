@@ -11,7 +11,8 @@ from src.storage.text_chunker import TextChunker
 from src.storage.embedder import DocumentEmbedder
 from src.pipeline.pipeline import Pipeline
 from src.config import AppConfig
-from src.api.dependencies import get_chromadb_store, get_arangodb_store, get_pdf_extractor, get_text_chunker, get_document_embedder, get_default_pipeline, get_app_config, get_request_context, get_llm_client, RequestContext
+from src.api.dependencies import get_chromadb_store, get_arangodb_store, get_pdf_extractor, get_text_chunker, get_document_embedder, get_app_config, get_request_context, get_llm_client, RequestContext
+from src.pipeline.default import create_default_pipeline
 from src.api.services import DocumentService
 from src.api.models import DocumentResponse, DocumentCreateRequest, DocumentUpdateRequest, DocumentListResponse, BatchDocumentResponse, BatchDocumentCreateRequest, SearchResponse, MetadataSearchRequest, PipelineConfig, SearchRequest
 from src.types.llm.client import LLMClient
@@ -27,25 +28,23 @@ document_router = APIRouter(prefix="/api/documents", tags=["documents"])
 async def create_document(
     request: DocumentCreateRequest,
     store: Annotated[ChromaDBStore, Depends(get_chromadb_store)],
+    graph_store: Annotated[Optional[ArangoDBGraphStore], Depends(get_arangodb_store)],
     pdf_extractor: Annotated[PDFExtractor, Depends(get_pdf_extractor)],
     chunker: Annotated[TextChunker, Depends(get_text_chunker)],
     embedder: Annotated[DocumentEmbedder, Depends(get_document_embedder)],
     llm_client: Annotated[LLMClient, Depends(get_llm_client)],
-    pipeline: Annotated[Pipeline, Depends(get_default_pipeline)],
     config: Annotated[AppConfig, Depends(get_app_config)],
     context: Annotated[RequestContext, Depends(get_request_context)]
 ):
     """Create a new document with optional pipeline processing."""
     logger.info(f"Creating document - Request ID: {context.request_id}")
 
-    service = DocumentService(store, pdf_extractor, chunker, embedder, config, llm_client)
+    service = DocumentService(store, pdf_extractor, chunker, embedder, config, llm_client, graph_store)
 
     try:
-        # Use pipeline if configured
-        if request.pipeline_config:
-            document = await service.create_document(request, pipeline)
-        else:
-            document = await service.create_document(request)
+        # Always use pipeline for document creation
+        pipeline = create_default_pipeline(llm_client, store)
+        document = await service.create_document(request, pipeline)
 
         return document
     except Exception as e:
@@ -60,6 +59,7 @@ async def create_document(
 async def get_document(
     document_id: str,
     store: Annotated[ChromaDBStore, Depends(get_chromadb_store)],
+    graph_store: Annotated[Optional[ArangoDBGraphStore], Depends(get_arangodb_store)],
     llm_client: Annotated[LLMClient, Depends(get_llm_client)],
     pdf_extractor: Annotated[PDFExtractor, Depends(get_pdf_extractor)],
     chunker: Annotated[TextChunker, Depends(get_text_chunker)],
@@ -67,7 +67,7 @@ async def get_document(
     config: Annotated[AppConfig, Depends(get_app_config)]
 ):
     """Get a document by ID."""
-    service = DocumentService(store, pdf_extractor, chunker, embedder, config, llm_client)
+    service = DocumentService(store, pdf_extractor, chunker, embedder, config, llm_client, graph_store)
 
     document = await service.get_document(document_id)
     if not document:
@@ -84,6 +84,7 @@ async def update_document(
     document_id: str,
     request: DocumentUpdateRequest,
     store: Annotated[ChromaDBStore, Depends(get_chromadb_store)],
+    graph_store: Annotated[Optional[ArangoDBGraphStore], Depends(get_arangodb_store)],
     llm_client: Annotated[LLMClient, Depends(get_llm_client)],
     pdf_extractor: Annotated[PDFExtractor, Depends(get_pdf_extractor)],
     chunker: Annotated[TextChunker, Depends(get_text_chunker)],
@@ -91,7 +92,7 @@ async def update_document(
     config: Annotated[AppConfig, Depends(get_app_config)]
 ):
     """Update a document."""
-    service = DocumentService(store, pdf_extractor, chunker, embedder, config, llm_client)
+    service = DocumentService(store, pdf_extractor, chunker, embedder, config, llm_client, graph_store)
 
     document = await service.update_document(document_id, request)
     if not document:
@@ -107,6 +108,7 @@ async def update_document(
 async def delete_document(
     document_id: str,
     store: Annotated[ChromaDBStore, Depends(get_chromadb_store)],
+    graph_store: Annotated[Optional[ArangoDBGraphStore], Depends(get_arangodb_store)],
     llm_client: Annotated[LLMClient, Depends(get_llm_client)],
     pdf_extractor: Annotated[PDFExtractor, Depends(get_pdf_extractor)],
     chunker: Annotated[TextChunker, Depends(get_text_chunker)],
@@ -114,7 +116,7 @@ async def delete_document(
     config: Annotated[AppConfig, Depends(get_app_config)]
 ):
     """Delete a document."""
-    service = DocumentService(store, pdf_extractor, chunker, embedder, config, llm_client)
+    service = DocumentService(store, pdf_extractor, chunker, embedder, config, llm_client, graph_store)
 
     success = await service.delete_document(document_id)
     if not success:
@@ -129,6 +131,7 @@ async def delete_document(
 @document_router.get("/", response_model=DocumentListResponse)
 async def list_documents(
     store: Annotated[ChromaDBStore, Depends(get_chromadb_store)],
+    graph_store: Annotated[Optional[ArangoDBGraphStore], Depends(get_arangodb_store)],
     llm_client: Annotated[LLMClient, Depends(get_llm_client)],
     pdf_extractor: Annotated[PDFExtractor, Depends(get_pdf_extractor)],
     chunker: Annotated[TextChunker, Depends(get_text_chunker)],
@@ -145,7 +148,7 @@ async def list_documents(
 
     Returns lightweight document responses with metadata and PDF URLs only.
     """
-    service = DocumentService(store, pdf_extractor, chunker, embedder, config, llm_client)
+    service = DocumentService(store, pdf_extractor, chunker, embedder, config, llm_client, graph_store)
 
     # Service already filters chunks and deduplicates
     doc_responses, total = await service.list_documents(limit, offset)
@@ -169,16 +172,19 @@ async def list_documents(
 async def create_documents_batch(
     request: BatchDocumentCreateRequest,
     store: Annotated[ChromaDBStore, Depends(get_chromadb_store)],
+    graph_store: Annotated[Optional[ArangoDBGraphStore], Depends(get_arangodb_store)],
     llm_client: Annotated[LLMClient, Depends(get_llm_client)],
     pdf_extractor: Annotated[PDFExtractor, Depends(get_pdf_extractor)],
     chunker: Annotated[TextChunker, Depends(get_text_chunker)],
     embedder: Annotated[DocumentEmbedder, Depends(get_document_embedder)],
     context: Annotated[RequestContext, Depends(get_request_context)],
-    pipeline: Annotated[Pipeline, Depends(get_default_pipeline)],
     config: Annotated[AppConfig, Depends(get_app_config)]
 ):
     """Create multiple documents in batch."""
-    service = DocumentService(store, pdf_extractor, chunker, embedder, config, llm_client)
+    service = DocumentService(store, pdf_extractor, chunker, embedder, config, llm_client, graph_store)
+
+    # Create pipeline once for all documents
+    pipeline = create_default_pipeline(llm_client, store)
 
     successful = []
     failed = []
@@ -240,7 +246,7 @@ async def search_documents(
     """
     logger.info(f"Hybrid search - Request ID: {context.request_id}")
 
-    service = SearchService(store, embedder, graph_store, config)
+    service = SearchService(store, embedder, graph_store, llm_client, config)
 
     try:
         results = await service.search(request)
@@ -262,10 +268,11 @@ async def search_documents(
 async def search_by_metadata(
     request: MetadataSearchRequest,
     store: Annotated[ChromaDBStore, Depends(get_chromadb_store)],
-    embedder: Annotated[DocumentEmbedder, Depends(get_document_embedder)]
+    embedder: Annotated[DocumentEmbedder, Depends(get_document_embedder)],
+    llm_client: Annotated[Optional[LLMClient], Depends(get_llm_client)] = None
 ):
     """Search documents by metadata filters."""
-    service = SearchService(store, embedder, None)
+    service = SearchService(store, embedder, None, llm_client)
 
     try:
         results = await service.metadata_search(request)
@@ -287,11 +294,11 @@ async def search_by_metadata(
 @document_router.post("/upload", response_model=DocumentResponse)
 async def upload_pdf(
     store: Annotated[ChromaDBStore, Depends(get_chromadb_store)],
+    graph_store: Annotated[Optional[ArangoDBGraphStore], Depends(get_arangodb_store)],
     pdf_extractor: Annotated[PDFExtractor, Depends(get_pdf_extractor)],
     chunker: Annotated[TextChunker, Depends(get_text_chunker)],
     embedder: Annotated[DocumentEmbedder, Depends(get_document_embedder)],
     llm_client: Annotated[LLMClient, Depends(get_llm_client)],
-    pipeline: Annotated[Pipeline, Depends(get_default_pipeline)],
     config: Annotated[AppConfig, Depends(get_app_config)],
     file: UploadFile = File(...),
     pipeline_config: Optional[PipelineConfig] = None
@@ -341,8 +348,9 @@ async def upload_pdf(
             pipeline_config=pipeline_config
         )
 
-        service = DocumentService(store, pdf_extractor, chunker, embedder, config, llm_client)
+        service = DocumentService(store, pdf_extractor, chunker, embedder, config, llm_client, graph_store)
         # Always use pipeline for uploaded PDFs to ensure proper processing
+        pipeline = create_default_pipeline(llm_client, store)
         result = await service.create_document(doc_request, pipeline)
 
         # Add PDF URL to response
@@ -358,8 +366,8 @@ async def upload_pdf(
 async def fetch_arxiv_paper(
     arxiv_id: str,
     store: Annotated[ChromaDBStore, Depends(get_chromadb_store)],
+    graph_store: Annotated[Optional[ArangoDBGraphStore], Depends(get_arangodb_store)],
     llm_client: Annotated[LLMClient, Depends(get_llm_client)],
-    pipeline: Annotated[Pipeline, Depends(get_default_pipeline)],
     config: Annotated[AppConfig, Depends(get_app_config)],
     download_pdf: bool = True,
     process_paper: bool = True
@@ -390,10 +398,13 @@ async def fetch_arxiv_paper(
             )
 
         # Process through pipeline if requested
-        if process_paper and pipeline:
+        if process_paper:
             from src.types.pipeline.context import PipelineContext
+            pipeline = create_default_pipeline(llm_client, store)
             context = PipelineContext()
             context.metadata['llm_client'] = llm_client
+            if graph_store:
+                context.metadata['graph_store'] = graph_store
             processed_docs = await pipeline.execute([doc], context)
             # Pipeline returns list of documents (parent + chunks), use first as main doc
             if processed_docs:
@@ -426,8 +437,8 @@ async def fetch_arxiv_paper(
 async def search_arxiv_papers(
     query: str,
     store: Annotated[ChromaDBStore, Depends(get_chromadb_store)],
+    graph_store: Annotated[Optional[ArangoDBGraphStore], Depends(get_arangodb_store)],
     llm_client: Annotated[LLMClient, Depends(get_llm_client)],
-    pipeline: Annotated[Pipeline, Depends(get_default_pipeline)],
     config: Annotated[AppConfig, Depends(get_app_config)],
     max_results: int = Query(default=10, le=100),
     download_pdfs: bool = False,
@@ -465,10 +476,13 @@ async def search_arxiv_papers(
             )
 
         # Process through pipeline if requested
-        if process_papers and pipeline:
+        if process_papers:
             from src.types.pipeline.context import PipelineContext
+            pipeline = create_default_pipeline(llm_client, store)
             context = PipelineContext()
             context.metadata['llm_client'] = llm_client
+            if graph_store:
+                context.metadata['graph_store'] = graph_store
 
             processed_docs = []
             for doc in docs:
@@ -516,8 +530,8 @@ async def search_arxiv_papers(
 async def fetch_arxiv_batch(
     arxiv_ids: List[str],
     store: Annotated[ChromaDBStore, Depends(get_chromadb_store)],
+    graph_store: Annotated[Optional[ArangoDBGraphStore], Depends(get_arangodb_store)],
     llm_client: Annotated[LLMClient, Depends(get_llm_client)],
-    pipeline: Annotated[Pipeline, Depends(get_default_pipeline)],
     config: Annotated[AppConfig, Depends(get_app_config)],
     download_pdfs: bool = True,
     process_papers: bool = True
@@ -550,10 +564,13 @@ async def fetch_arxiv_batch(
         failed_ids = [aid for aid in arxiv_ids if aid not in fetched_ids]
 
         # Process through pipeline if requested
-        if process_papers and pipeline:
+        if process_papers:
             from src.types.pipeline.context import PipelineContext
+            pipeline = create_default_pipeline(llm_client, store)
             context = PipelineContext()
             context.metadata['llm_client'] = llm_client
+            if graph_store:
+                context.metadata['graph_store'] = graph_store
 
             processed_docs = []
             for doc in docs:

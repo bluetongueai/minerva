@@ -276,10 +276,24 @@ class ChromaDBStore(DataRepository):
         query_embedding: Optional[List[float]] = None,
         n_results: int = 10,
         where: Optional[Dict[str, Any]] = None,
-        where_document: Optional[Dict[str, Any]] = None
+        where_document: Optional[Dict[str, Any]] = None,
+        exclude_bibliography: bool = True
     ) -> List[SearchResult]:
-        """Search for documents using text or embedding similarity."""
+        """Search for documents using text or embedding similarity.
+
+        Args:
+            exclude_bibliography: If True, filters out chunks marked as bibliography (default: True)
+        """
         try:
+            # Add bibliography filter to where clause if enabled
+            if exclude_bibliography:
+                bibliography_filter = {"is_bibliography": False}
+                if where:
+                    # Combine with existing filters using $and
+                    where = {"$and": [where, bibliography_filter]}
+                else:
+                    where = bibliography_filter
+
             if query_text:
                 result = self.collection.query(
                     query_texts=[query_text],

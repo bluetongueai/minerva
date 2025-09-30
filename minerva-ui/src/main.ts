@@ -154,7 +154,12 @@ async function searchArxiv(query: string) {
 
     enableChat();
     setStatus('Paper loaded', 'success');
-    addChatMessage('assistant', `Paper loaded: ${state.currentPaper.title}. How can I help you understand it?`);
+
+    // Only show greeting if no conversation history
+    if (state.conversationHistory.length === 0) {
+      addChatMessage('assistant', `Paper loaded: ${state.currentPaper.title}. How can I help you understand it?`);
+    }
+
     fetchDocuments(); // Refresh document list
   } catch (error: any) {
     console.error('Error searching arXiv:', error);
@@ -197,7 +202,12 @@ async function uploadPDF(file: File) {
     await renderPDF(file);
     enableChat();
     setStatus('PDF uploaded', 'success');
-    addChatMessage('assistant', `PDF uploaded: ${state.currentPaper.title}. Ask me anything about it!`);
+
+    // Only show greeting if no conversation history
+    if (state.conversationHistory.length === 0) {
+      addChatMessage('assistant', `PDF uploaded: ${state.currentPaper.title}. Ask me anything about it!`);
+    }
+
     fetchDocuments(); // Refresh document list
   } catch (error) {
     console.error('Error uploading PDF:', error);
@@ -207,11 +217,10 @@ async function uploadPDF(file: File) {
   }
 }
 
-// Enable chat
+// Enable chat (without clearing history)
 function enableChat() {
   elements.chatInput.disabled = false;
   elements.sendBtn.disabled = false;
-  elements.chatMessages.innerHTML = '';
 }
 
 // Add chat message
@@ -244,7 +253,7 @@ function addChatMessage(role: 'user' | 'assistant', content: string) {
 
 // Send chat message
 async function sendMessage(message: string) {
-  if (!message.trim() || !state.currentPaper?.documentId) return;
+  if (!message.trim()) return;
 
   addChatMessage('user', message);
   elements.chatInput.value = '';
@@ -258,17 +267,23 @@ async function sendMessage(message: string) {
       content: msg.content
     }));
 
-    const response = await fetch(`${API_BASE_URL}/api/chat/filtered`, {
+    // Use chat with index API - searches across all papers
+    // If a paper is currently viewed, boost its relevance in results
+    const requestBody: any = {
+      messages: messages,
+      max_context_documents: 5,
+      include_sources: true
+    };
+
+    // If viewing a specific paper, boost chunks from that paper in search results
+    if (state.currentPaper?.documentId) {
+      requestBody.focus_document_id = state.currentPaper.documentId;
+    }
+
+    const response = await fetch(`${API_BASE_URL}/api/chat/`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        messages: messages,
-        metadata_filter: {
-          parent_document_id: state.currentPaper.documentId
-        },
-        max_context_documents: 5,
-        include_sources: true
-      }),
+      body: JSON.stringify(requestBody),
     });
 
     if (!response.ok) {
@@ -279,7 +294,7 @@ async function sendMessage(message: string) {
 
     const data = await response.json();
     addChatMessage('assistant', data.response || 'I apologize, but I could not generate a response.');
-    setStatus('Document loaded', 'success');
+    setStatus(state.currentPaper?.documentId ? 'Document loaded' : 'Ready', 'success');
   } catch (error) {
     console.error('Error sending message:', error);
     addChatMessage('assistant', 'Sorry, I encountered an error processing your question.');
@@ -299,6 +314,11 @@ async function fetchDocuments() {
 
     state.documents = data.documents;
     renderDocumentList();
+
+    // Enable chat if there are documents in the database
+    if (state.documents.length > 0) {
+      enableChat();
+    }
   } catch (error) {
     console.error('Error fetching documents:', error);
   }
@@ -386,7 +406,12 @@ async function selectDocument(docId: string) {
 
     enableChat();
     setStatus('Document loaded', 'success');
-    addChatMessage('assistant', `Document loaded: ${state.currentPaper.title}. How can I help you understand it?`);
+
+    // Only show greeting if no conversation history
+    if (state.conversationHistory.length === 0) {
+      addChatMessage('assistant', `Document loaded: ${state.currentPaper.title}. How can I help you understand it?`);
+    }
+
     renderDocumentList(); // Re-render to highlight active document
   } catch (error) {
     console.error('Error selecting document:', error);

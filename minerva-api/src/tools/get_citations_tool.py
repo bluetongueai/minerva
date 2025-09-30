@@ -61,6 +61,13 @@ class GetCitationsTool(Tool):
                 description="Include full paper metadata in results",
                 required=False,
                 default=True
+            ),
+            "include_references": ToolParameter(
+                name="include_references",
+                type=ToolParameterType.BOOLEAN,
+                description="Include bibliographic references (papers not in graph) in addition to citation network",
+                required=False,
+                default=False
             )
         }
 
@@ -69,6 +76,7 @@ class GetCitationsTool(Tool):
         paper_id: str,
         direction: str = "outbound",
         include_metadata: bool = True,
+        include_references: bool = False,
         **kwargs
     ) -> ToolResult:
         """
@@ -78,6 +86,7 @@ class GetCitationsTool(Tool):
             paper_id: Paper identifier
             direction: Citation direction ('outbound' or 'inbound')
             include_metadata: Include paper metadata in results
+            include_references: Include bibliographic references (papers not in graph)
 
         Returns:
             ToolResult with citation data
@@ -91,10 +100,19 @@ class GetCitationsTool(Tool):
         try:
             logger.info(f"Retrieving {direction} citations for paper: {paper_id}")
 
-            # Get citations from graph
-            citations = self.graph_store.get_citations_for_paper(paper_id, direction=direction)
+            # Strip _summary suffix if present (ChromaDB uses _summary, ArangoDB doesn't)
+            graph_paper_id = paper_id.replace("_summary", "")
 
-            if not citations:
+            # Get citations from graph (papers in the graph)
+            citations = self.graph_store.get_citations_for_paper(graph_paper_id, direction=direction)
+
+            # Get bibliographic references if requested and direction is outbound
+            references = []
+            if include_references and direction == "outbound":
+                references = self.graph_store.get_paper_references(paper_id, limit=100)
+                logger.info(f"Found {len(references)} bibliographic references")
+
+            if not citations and not references:
                 return ToolResult(
                     success=True,
                     data={
@@ -102,12 +120,13 @@ class GetCitationsTool(Tool):
                         "direction": direction,
                         "count": 0,
                         "citations": [],
-                        "message": f"No {direction} citations found for this paper"
+                        "references": [],
+                        "message": f"No {direction} citations or references found for this paper"
                     },
-                    metadata={"direction": direction}
+                    metadata={"direction": direction, "include_references": include_references}
                 )
 
-            # Format results
+            # Format citation results (papers in graph)
             formatted_citations = []
             for citation in citations:
                 if include_metadata:
@@ -119,29 +138,56 @@ class GetCitationsTool(Tool):
                         "authors": citation.get("authors", []),
                         "abstract": citation.get("abstract", "")[:200] + "..." if citation.get("abstract") else None,
                         "published_date": citation.get("published_date"),
-                        "categories": citation.get("categories", [])
+                        "categories": citation.get("categories", []),
+                        "type": "paper_in_graph"
                     })
                 else:
                     # Just IDs and titles
                     formatted_citations.append({
                         "id": citation.get("_key"),
                         "arxiv_id": citation.get("arxiv_id"),
-                        "title": citation.get("title")
+                        "title": citation.get("title"),
+                        "type": "paper_in_graph"
                     })
 
-            logger.info(f"Found {len(citations)} {direction} citations")
+            # Format reference results (bibliographic references)
+            formatted_references = []
+            if include_references:
+                for reference in references:
+                    formatted_references.append({
+                        "id": reference.get("_key"),
+                        "title": reference.get("title"),
+                        "authors": reference.get("authors", []),
+                        "year": reference.get("year"),
+                        "venue": reference.get("venue"),
+                        "arxiv_id": reference.get("arxiv_id"),
+                        "doi": reference.get("doi"),
+                        "url": reference.get("url"),
+                        "type": "bibliographic_reference"
+                    })
+
+            logger.info(f"Found {len(citations)} {direction} citations and {len(references)} references")
+
+            result_data = {
+                "paper_id": paper_id,
+                "direction": direction,
+                "citation_count": len(citations),
+                "reference_count": len(references),
+                "total_count": len(citations) + len(references),
+                "citations": formatted_citations
+            }
+
+            if include_references:
+                result_data["references"] = formatted_references
 
             return ToolResult(
                 success=True,
-                data={
-                    "paper_id": paper_id,
-                    "direction": direction,
-                    "count": len(citations),
-                    "citations": formatted_citations
-                },
+                data=result_data,
                 metadata={
                     "direction": direction,
-                    "total_citations": len(citations)
+                    "total_citations": len(citations),
+                    "total_references": len(references),
+                    "include_references": include_references
                 }
             )
 

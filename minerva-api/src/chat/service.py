@@ -41,7 +41,6 @@ class ConversationService:
         self.graph_store = graph_store
         self.context_builder = ContextBuilder()
         self.base_prompt = Prompt.load("src/prompts/base_prompt.txt")
-        self.overview_prompt = Prompt.load("src/prompts/overview_prompt.txt")
 
         # Initialize hybrid search service with config
         hybrid_config = config.hybrid_search
@@ -49,39 +48,28 @@ class ConversationService:
             vector_store=store,
             embedder=embedder,
             graph_store=graph_store if hybrid_config.enabled else None,
+            llm_client=llm_client,  # For query expansion
             default_n_results=hybrid_config.default_n_results,
             fusion_method=hybrid_config.fusion_method,
-            overview_boost=hybrid_config.overview_boost
+            enable_query_expansion=hybrid_config.query_expansion_enabled
         )
         logger.info(
             f"Initialized HybridSearchService for context retrieval "
-            f"(fusion_method={hybrid_config.fusion_method}, enabled={hybrid_config.enabled})"
+            f"(fusion_method={hybrid_config.fusion_method}, enabled={hybrid_config.enabled}, "
+            f"query_expansion={hybrid_config.query_expansion_enabled})"
         )
 
         # Initialize tool registry if tools are enabled
         self.tool_registry = None
         if config.tools.enabled:
-            # Initialize PDF storage and pipeline for FetchPaperTool
+            # Initialize PDF storage for FetchPaperTool
             from src.storage.pdf_storage import PDFStorage
-            from src.api.dependencies import create_default_pipeline
-            from src.storage.text_chunker import TextChunker
-            from src.storage.embedder import DocumentEmbedder
+            from src.pipeline.default import create_default_pipeline
 
             pdf_storage = PDFStorage(base_path=config.arxiv.pdf_dir)
 
-            # Create pipeline components
-            chunker = TextChunker(config.text_chunking)
-            embedder_for_pipeline = DocumentEmbedder(llm_client, config.llm.embedding)
-
-            # Create default pipeline for tool
-            pipeline = create_default_pipeline(
-                store=store,
-                chunker=chunker,
-                embedder=embedder_for_pipeline,
-                llm_client=llm_client,
-                config=config,
-                graph_store=graph_store
-            )
+            # Create pipeline instance for tools
+            pipeline = create_default_pipeline(llm_client, store)
 
             # Initialize tool registry with all dependencies
             self.tool_registry = ToolRegistry(
@@ -89,7 +77,8 @@ class ConversationService:
                 graph_store=graph_store,
                 llm_client=llm_client,
                 pdf_storage=pdf_storage,
-                pipeline=pipeline
+                pipeline=pipeline,
+                hybrid_search_service=self.hybrid_search
             )
             logger.info(f"Tools enabled. Registered {len(self.tool_registry)} tools")
             if graph_store:
@@ -99,13 +88,20 @@ class ConversationService:
         self,
         query: str,
         max_documents: int = 5,
-        metadata_filter: Optional[Dict[str, Any]] = None
+        metadata_filter: Optional[Dict[str, Any]] = None,
+        focus_document_id: Optional[str] = None
     ) -> List[SourceDocument]:
         """
         Retrieve relevant documents for context using intelligent hybrid search.
 
         Uses HybridSearchService to automatically classify queries and fuse
         results from vector similarity and knowledge graph retrieval.
+
+        Args:
+            query: Search query
+            max_documents: Maximum number of documents to retrieve
+            metadata_filter: Optional metadata filters
+            focus_document_id: Optional document ID to boost in results (applies 1.3x multiplier)
         """
         start_time = time.time()
         logger.debug(f"Retrieving context for query: {query[:100]}")
@@ -118,25 +114,37 @@ class ConversationService:
             query_type=None  # Auto-classify
         )
 
-        # Convert to SourceDocument format
+        # Convert to SourceDocument format with optional focus boost
         sources = []
         for result in hybrid_results:
+            relevance_score = result.score
+
+            # Boost score for focus document's chunks
+            if focus_document_id and result.document.metadata.get("parent_document_id") == focus_document_id:
+                relevance_score *= 1.3
+                logger.debug(f"Boosting chunk from focus document: {result.document.id[:8]}... (score: {result.score:.3f} → {relevance_score:.3f})")
+
             sources.append(SourceDocument(
                 document_id=result.document.id,
-                content_snippet=result.document.content[:500],
+                content_snippet=result.document.content,  # Use full content, not truncated
                 metadata={
                     **result.document.metadata,
                     "search_source": result.source,
                     "vector_rank": result.vector_rank,
                     "graph_rank": result.graph_rank,
                 },
-                relevance_score=result.score
+                relevance_score=relevance_score
             ))
 
+        # Re-sort by boosted scores
+        if focus_document_id:
+            sources.sort(key=lambda x: x.relevance_score, reverse=True)
+
         total_time = time.time() - start_time
+        focus_msg = f" (focus boost on {focus_document_id[:8]}...)" if focus_document_id else ""
         logger.info(
             f"Hybrid context retrieval completed in {total_time:.3f}s: "
-            f"{len(sources)} source documents (vector+graph fusion)"
+            f"{len(sources)} source documents (vector+graph fusion){focus_msg}"
         )
         return sources
 
@@ -144,7 +152,7 @@ class ConversationService:
         self,
         sources: List[SourceDocument],
         max_tokens: int,
-        model: str = "gpt-3.5-turbo"
+        model: str = "gpt-4o-mini"
     ) -> str:
         """Build context window with token budget."""
         start_time = time.time()
@@ -159,6 +167,14 @@ class ConversationService:
         for i, source in enumerate(sources):
             # Create source entry
             source_text = f"[Source {i+1}]\n"
+            # Include document ID for tool calling
+            source_text += f"Document ID: {source.document_id}\n"
+
+            # Include parent paper ID if this is a chunk
+            if source.metadata.get("parent_document_id"):
+                parent_id = source.metadata["parent_document_id"]
+                source_text += f"Parent Paper ID: {parent_id}\n"
+
             if source.metadata.get("title"):
                 source_text += f"Title: {source.metadata['title']}\n"
             if source.metadata.get("arxiv_id"):
@@ -327,7 +343,8 @@ class ConversationService:
         sources = await self._retrieve_context(
             query=last_query,
             max_documents=request.max_context_documents,
-            metadata_filter=metadata_filter
+            metadata_filter=metadata_filter,
+            focus_document_id=request.focus_document_id
         )
 
         # Build context window
@@ -338,10 +355,18 @@ class ConversationService:
             model=model
         )
 
+        # Log the full context being injected
+        logger.info("=" * 80)
+        logger.info("CONTEXT INJECTED INTO LLM REQUEST:")
+        logger.info("=" * 80)
+        logger.info(context)
+        logger.info("=" * 80)
+
         # Prepare messages for LLM
         llm_messages = []
 
-        llm_messages.append(Message(role="system", content=self.base_prompt.format(context=context)))
+        system_prompt = self.base_prompt.format(context=context)
+        llm_messages.append(Message(role="system", content=system_prompt))
 
         # Add conversation history
         for msg in request.messages:
@@ -421,7 +446,8 @@ class ConversationService:
         sources = await self._retrieve_context(
             query=last_query,
             max_documents=request.max_context_documents,
-            metadata_filter=metadata_filter
+            metadata_filter=metadata_filter,
+            focus_document_id=request.focus_document_id
         )
 
         # Build context window

@@ -67,7 +67,7 @@ class TextChunkingConfig(BaseModel):
         description="Semantic chunking breakpoint threshold amount"
     )
     semantic_buffer_size: int = Field(default=1, description="Buffer size for semantic chunking")
-    model_name: Optional[str] = Field(default="gpt-3.5-turbo", description="Model for token counting")
+    model_name: Optional[str] = Field(default="gpt-4o-mini", description="Model for token counting")
 
 
 class VectorStoreConfig(BaseModel):
@@ -112,7 +112,7 @@ class CompletionConfig(BaseModel):
     """Configuration for LLM text completion."""
     model_config = ConfigDict(extra="allow")
 
-    model: str = Field(default="gpt-3.5-turbo", description="Model identifier")
+    model: str = Field(default="gpt-4o-mini", description="Model identifier")
     temperature: float = Field(default=0.7, ge=0.0, le=2.0, description="Sampling temperature")
     max_tokens: Optional[int] = Field(default=None, gt=0, description="Maximum tokens to generate")
     top_p: float = Field(default=1.0, ge=0.0, le=1.0, description="Nucleus sampling parameter")
@@ -227,16 +227,25 @@ class GraphStoreConfig(BaseModel):
     # Graph configuration
     graph_name: str = Field(default="paper_knowledge_graph", description="Name of the graph")
 
-    # Collection names
+    # Document collection names
     papers_collection: str = Field(default="papers", description="Papers document collection")
     authors_collection: str = Field(default="authors", description="Authors document collection")
     concepts_collection: str = Field(default="concepts", description="Concepts document collection")
+    references_collection: str = Field(default="references", description="References document collection")
+    datasets_collection: str = Field(default="datasets", description="Datasets document collection")
+    source_code_collection: str = Field(default="source_code", description="Source code document collection")
 
     # Edge collection names
-    cites_collection: str = Field(default="cites", description="Citation edge collection")
-    authored_by_collection: str = Field(default="authored_by", description="Authorship edge collection")
-    references_concept_collection: str = Field(default="references_concept", description="Concept reference edge collection")
-    related_to_collection: str = Field(default="related_to", description="Related papers edge collection")
+    cites_collection: str = Field(default="cites", description="Citation edge collection (paper -> paper)")
+    authored_by_collection: str = Field(default="authored_by", description="Authorship edge collection (paper -> author)")
+    references_concept_collection: str = Field(default="references_concept", description="Concept reference edge collection (paper -> concept)")
+    related_to_collection: str = Field(default="related_to", description="Related papers edge collection (paper -> paper)")
+    uses_dataset_collection: str = Field(default="uses_dataset", description="Paper-to-dataset usage edge collection (paper -> dataset)")
+    provides_code_collection: str = Field(default="provides_code", description="Paper-to-code edge collection (paper -> source_code)")
+    concept_related_collection: str = Field(default="concept_related", description="Concept-to-concept relationship edge collection (concept -> concept)")
+    contradicts_collection: str = Field(default="contradicts", description="Paper contradicts paper edge collection (paper -> paper)")
+    builds_upon_collection: str = Field(default="builds_upon", description="Paper builds upon paper edge collection (paper -> paper)")
+    cites_reference_collection: str = Field(default="cites_reference", description="Paper cites reference edge collection (paper -> reference)")
 
     # Connection settings
     verify_ssl: bool = Field(default=True, description="Verify SSL certificates")
@@ -275,11 +284,21 @@ class HybridSearchConfig(BaseModel):
         le=100,
         description="Default number of results to return"
     )
-    overview_boost: float = Field(
-        default=2.5,
-        ge=1.0,
-        le=10.0,
-        description="Score multiplier for PaperOverview documents (default 2.5x)"
+    query_expansion_enabled: bool = Field(
+        default=False,
+        description="Enable LLM-based query expansion for better retrieval (disabled by default - can generate bad queries)"
+    )
+    query_expansion_max_queries: int = Field(
+        default=5,
+        ge=1,
+        le=10,
+        description="Maximum number of expanded queries to generate"
+    )
+    query_expansion_min_weight: float = Field(
+        default=0.3,
+        ge=0.0,
+        le=1.0,
+        description="Minimum weight threshold for including expanded queries"
     )
 
 
@@ -598,7 +617,7 @@ def create_default_config_file(path: str = "./config.json"):
                 "max_retries": 3
             },
             "completion": {
-                "model": "gpt-3.5-turbo",
+                "model": "gpt-4o-mini",
                 "temperature": 0.7,
                 "max_tokens": None
             },

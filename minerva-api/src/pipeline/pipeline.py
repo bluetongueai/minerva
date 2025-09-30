@@ -92,7 +92,7 @@ class Pipeline:
 
             except Exception as e:
                 error_msg = f"Stage '{stage.name}' failed: {str(e)}"
-                logger.error(error_msg, exc_info=True)
+                logger.error(f"Stage '{stage.name}' failed", exc_info=True)
                 self._context.add_error(stage.name, str(e))
 
                 if self._should_fail_fast():

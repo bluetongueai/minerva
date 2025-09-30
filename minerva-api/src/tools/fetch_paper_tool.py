@@ -213,7 +213,7 @@ class FetchPaperTool(Tool):
                     pdf_path = Path(tmp.name)
 
                 # Extract Paper object from PDF
-                from src.types.documents.paper import Paper
+                from src.types.paper import Paper
 
                 logger.debug("Extracting content from PDF")
                 pdf_extractor = PDFExtractor()

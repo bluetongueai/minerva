@@ -12,6 +12,8 @@ from src.tools.get_related_papers_tool import GetRelatedPapersTool
 from src.tools.find_citation_path_tool import FindCitationPathTool
 from src.tools.get_papers_by_author_tool import GetPapersByAuthorTool
 from src.tools.get_concept_papers_tool import GetConceptPapersTool
+from src.tools.get_concept_graph_tool import GetConceptGraphTool
+from src.tools.get_paper_resources_tool import GetPaperResourcesTool, GetDatasetPapersTool
 from src.tools.fetch_paper_tool import FetchPaperTool
 from src.tools.web_search_tool import WebSearchTool
 from src.types.data_repository import DataRepository
@@ -32,7 +34,8 @@ class ToolRegistry:
         graph_store=None,
         llm_client: Optional[LLMClient] = None,
         pdf_storage: Optional[PDFStorage] = None,
-        pipeline=None
+        pipeline=None,
+        hybrid_search_service=None
     ):
         """
         Initialize tool registry.
@@ -43,12 +46,14 @@ class ToolRegistry:
             llm_client: Optional LLM client for tools that need embeddings
             pdf_storage: Optional PDF storage for tools that fetch papers
             pipeline: Optional processing pipeline for FetchPaperTool
+            hybrid_search_service: Optional HybridSearchService for search tools
         """
         self.repository = repository
         self.graph_store = graph_store
         self.llm_client = llm_client
         self.pdf_storage = pdf_storage
         self.pipeline = pipeline
+        self.hybrid_search_service = hybrid_search_service
         self._tools: Dict[str, Tool] = {}
         self._initialize_tools()
 
@@ -56,7 +61,10 @@ class ToolRegistry:
         """Initialize all available tools."""
         # Core document tools
         tools_to_register = [
-            SearchTool(self.repository),
+            SearchTool(
+                repository=self.repository,
+                hybrid_search_service=self.hybrid_search_service
+            ),
             GetDocumentTool(self.repository),
             ListDocumentsTool(self.repository),
             MetadataSearchTool(self.repository),
@@ -72,6 +80,9 @@ class ToolRegistry:
                 FindCitationPathTool(self.graph_store),
                 GetPapersByAuthorTool(self.graph_store),
                 GetConceptPapersTool(self.graph_store),
+                GetConceptGraphTool(self.graph_store),
+                GetPaperResourcesTool(self.graph_store),
+                GetDatasetPapersTool(self.graph_store),
             ])
 
         # Fetch paper tool

@@ -31,6 +31,7 @@ class ConversationRequest(BaseModel):
     model: Optional[str] = Field(None, description="LLM model to use")
     include_sources: bool = Field(default=True, description="Include source documents in response")
     stream: bool = Field(default=False, description="Stream the response")
+    focus_document_id: Optional[str] = Field(None, description="Document ID to prioritize in search results (boosts relevance)")
 
 
 class FilteredConversationRequest(ConversationRequest):

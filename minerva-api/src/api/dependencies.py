@@ -11,8 +11,6 @@ from src.storage.pdf_extractor import PDFExtractor
 from src.storage.text_chunker import TextChunker
 from src.storage.embedder import DocumentEmbedder
 from src.clients.factory import LLMClientFactory
-from src.pipeline.builder import PipelineBuilder
-from src.pipeline.pipeline import Pipeline
 from src.config import get_config, AppConfig
 from src.types.llm.client import LLMClient
 from src.logger import get_logger
@@ -107,8 +105,9 @@ def get_pdf_extractor() -> PDFExtractor:
 
 def get_text_chunker(
     config: Annotated[AppConfig, Depends(get_app_config)]
-) -> TextChunker:
-    """Get text chunker with configuration."""
+) -> "TextChunker":
+    """Get text chunker instance."""
+    from src.storage.text_chunker import TextChunker
     return TextChunker(config.text_chunking)
 
 
@@ -121,77 +120,6 @@ def get_document_embedder(
         client=llm_client,
         config=config.llm.embedding
     )
-
-
-def get_pipeline_builder() -> PipelineBuilder:
-    """Get pipeline builder instance."""
-    return PipelineBuilder()
-
-
-def create_default_pipeline(
-    store: ChromaDBStore,
-    chunker: TextChunker,
-    embedder: DocumentEmbedder,
-    llm_client: LLMClient,
-    config: AppConfig,
-    graph_store: Optional[ArangoDBGraphStore] = None
-) -> Pipeline:
-    """Create a default processing pipeline."""
-    from src.pipeline.stages import (
-        ReferenceExtractionStage,
-        CodeExtractionStage,
-        DatasetExtractionStage,
-        EntityExtractionStage,
-        GraphIngestStage,
-        IngestStage
-    )
-    from src.pipeline.stages.analyze import AnalyzeStage
-
-    builder = PipelineBuilder()
-
-    # Add extraction stages
-    builder.add(ReferenceExtractionStage())
-    builder.add(CodeExtractionStage())
-    builder.add(DatasetExtractionStage())
-
-    # Add entity extraction for knowledge graph
-    builder.add(EntityExtractionStage())
-
-    # Add analysis stage for generating structured overviews
-    builder.add(AnalyzeStage(
-        prompt_path="src/prompts/overview_prompt.txt",
-        temperature=0.3,
-        max_tokens=4000
-    ))
-
-    # Add graph ingestion if graph store is available
-    if graph_store is not None:
-        builder.add(GraphIngestStage(graph_store=graph_store))
-
-    # Embed and store the parent document with all rich metadata (before chunking)
-    from src.pipeline.stages import ChunkStage, EmbedStage
-    builder.add(EmbedStage(llm_client=llm_client, config=config.llm.embedding))
-    builder.add(IngestStage(data_repository=store))
-
-    # Chunk, embed, and store chunks for semantic search
-    builder.add(ChunkStage(config=config.text_chunking))
-    builder.add(EmbedStage(llm_client=llm_client, config=config.llm.embedding))
-    builder.add(IngestStage(data_repository=store))
-
-    return builder.build()
-
-
-async def get_default_pipeline(
-    store: Annotated[ChromaDBStore, Depends(get_chromadb_store)],
-    chunker: Annotated[TextChunker, Depends(get_text_chunker)],
-    embedder: Annotated[DocumentEmbedder, Depends(get_document_embedder)],
-    llm_client: Annotated[LLMClient, Depends(get_llm_client)],
-    config: Annotated[AppConfig, Depends(get_app_config)],
-    graph_store: Annotated[Optional[ArangoDBGraphStore], Depends(get_arangodb_store)]
-) -> Pipeline:
-    """Get default processing pipeline."""
-    return create_default_pipeline(store, chunker, embedder, llm_client, config, graph_store)
-
 
 class RequestContext:
     """Request context for tracking and debugging."""

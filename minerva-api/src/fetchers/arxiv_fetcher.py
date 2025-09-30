@@ -11,7 +11,7 @@ from datetime import datetime
 import arxiv
 from loguru import logger
 
-from src.types.documents.paper import Paper
+from src.types.paper import Paper
 from src.storage.pdf_storage import PDFStorage
 
 

@@ -1,0 +1,10 @@
+Extract all named entities from the academic paper below.
+
+For each entitiy, extract:
+- name: The name of the entity, most likely a proper noun
+- description: A description of the entity inferred from the paper, if possible to determine
+- type: The type of the entity (eg: Organization, Individual, University, Isaac Newton, The UN)
+- context: The context in which the entity is being mentioned
+
+PAPER:
+{paper_text}

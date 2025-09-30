@@ -129,7 +129,7 @@ class TextChunker:
         logger.debug(f"Getting length function: {self.config.length_function}")
 
         if self.config.length_function == "tiktoken":
-            model_name = self.config.model_name or "gpt-3.5-turbo"
+            model_name = self.config.model_name or "gpt-4o-mini"
             logger.trace(f"Attempting to load tiktoken encoding for model: {model_name}")
 
             try:
@@ -197,6 +197,35 @@ class TextChunker:
                 logger.info(f"Filtered out {filtered_count} chunks below min size threshold")
             logger.trace(f"Remaining chunks after filtering: {len(text_chunks)}")
 
+            # Calculate reference density for all chunks (for metadata tagging)
+            logger.debug("Calculating reference density for chunks")
+            import re
+            chunk_metadata_list = []
+            for chunk in text_chunks:
+                # Check if chunk is primarily references
+                citation_markers = len(re.findall(r'\[\d+\]', chunk))
+                et_al_count = chunk.count('et al.')
+                arxiv_count = chunk.lower().count('arxiv')
+                year_patterns = len(re.findall(r'\(\d{4}\)', chunk))
+
+                # Calculate reference density
+                chunk_len = len(chunk)
+                reference_density = (citation_markers * 10 + et_al_count * 5 + year_patterns * 3 + arxiv_count * 5) / max(chunk_len, 1)
+
+                # Mark bibliography chunks (lowered threshold from 0.15 to 0.08)
+                is_bibliography = reference_density > 0.08
+
+                if is_bibliography:
+                    logger.debug(f"Marked as bibliography chunk (density={reference_density:.3f}): {chunk[:100]}...")
+
+                # Store metadata for later assignment
+                chunk_metadata_list.append({
+                    'is_bibliography': is_bibliography,
+                    'reference_density': reference_density
+                })
+
+            logger.trace(f"Chunks tagged with reference density metadata: {len(text_chunks)}")
+
             # Create Document objects for each chunk
             logger.debug(f"Creating document objects for {len(text_chunks)} chunks")
             chunked_documents = []
@@ -219,6 +248,8 @@ class TextChunker:
                         "chunk_total": len(text_chunks),
                         "chunking_strategy": self.config.strategy,
                         "chunk_size_chars": len(chunk_text),
+                        "is_bibliography": chunk_metadata_list[i]['is_bibliography'],
+                        "reference_density": chunk_metadata_list[i]['reference_density'],
                     })
 
                 # Create new Document for chunk

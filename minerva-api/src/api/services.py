@@ -14,7 +14,7 @@ from src.search.hybrid_search import HybridSearchService, QueryType
 from src.pipeline.pipeline import Pipeline
 from src.pipeline.builder import PipelineBuilder
 from src.types.document import Document
-from src.types.documents.paper import Paper
+from src.types.paper import Paper
 from src.types.pipeline.context import PipelineContext
 from src.types.llm.client import LLMClient
 from src.config import AppConfig
@@ -42,7 +42,8 @@ class DocumentService:
         chunker: TextChunker,
         embedder: DocumentEmbedder,
         config: AppConfig,
-        llm_client: Optional['LLMClient'] = None
+        llm_client: Optional['LLMClient'] = None,
+        graph_store: Optional[ArangoDBGraphStore] = None
     ):
         self.store = store
         self.pdf_extractor = pdf_extractor
@@ -50,6 +51,7 @@ class DocumentService:
         self.embedder = embedder
         self.config = config
         self.llm_client = llm_client
+        self.graph_store = graph_store
 
     async def create_document(
         self,
@@ -57,9 +59,8 @@ class DocumentService:
         pipeline: Optional[Pipeline] = None
     ) -> DocumentResponse:
         """Create a new document with optional pipeline processing."""
-        from src.types.documents.paper import Paper
-
         logger.info(f"Creating document with title: {request.title}")
+        logger.debug(f"About to create Paper object")
 
         # Create Paper object so extraction stages can process it
         document = Paper(
@@ -67,7 +68,6 @@ class DocumentService:
             content=request.content,
             title=request.title or "Untitled",
             authors=request.authors or [],
-            abstract="",  # Will be extracted if available
             arxiv_id=request.arxiv_id or "",
             categories=request.categories or [],
             metadata={
@@ -76,17 +76,28 @@ class DocumentService:
                 "created_at": datetime.utcnow().isoformat()
             }
         )
+        logger.debug(f"Paper object created with ID: {document.id}")
 
         # ALWAYS process through pipeline (handles extraction, chunking, embedding, and storage)
         if not pipeline:
+            logger.error("Pipeline is required but was not provided")
             raise ValueError("Pipeline is required for document creation")
 
-        logger.debug(f"Processing document through pipeline")
+        logger.debug(f"Pipeline exists, about to process document")
+        logger.debug(f"Processing document through pipeline with {len(pipeline.stages)} stages")
         context = PipelineContext()
-        # Inject LLM client into context for AnalyzeStage
+        logger.debug(f"Pipeline context created")
+        # Inject LLM client into context for extraction stages
         if self.llm_client:
+            logger.debug(f"Injecting LLM client into context")
             context.metadata['llm_client'] = self.llm_client
+        # Inject graph store into context for GraphIngestStage
+        if self.graph_store:
+            logger.debug(f"Injecting graph store into context")
+            context.metadata['graph_store'] = self.graph_store
+        logger.debug(f"About to call pipeline.execute with 1 document")
         processed_docs = await pipeline.execute([document], context)
+        logger.debug(f"Pipeline.execute returned {len(processed_docs) if processed_docs else 0} documents")
 
         if not processed_docs:
             raise ValueError("Pipeline did not return any documents")
@@ -218,24 +229,27 @@ class SearchService:
         store: ChromaDBStore,
         embedder: DocumentEmbedder,
         graph_store: Optional[ArangoDBGraphStore] = None,
+        llm_client: Optional['LLMClient'] = None,
         config: Optional[AppConfig] = None
     ):
         self.store = store
         self.embedder = embedder
         self.graph_store = graph_store
+        self.llm_client = llm_client
         self.config = config
 
         # Get hybrid search configuration
         hybrid_config = config.hybrid_search if config else None
 
-        # Initialize hybrid search service
+        # Initialize hybrid search service with query expansion
         self.hybrid_service = HybridSearchService(
             vector_store=store,
             embedder=embedder,
             graph_store=graph_store if (hybrid_config and hybrid_config.enabled) else None,
+            llm_client=llm_client,  # For query expansion
             default_n_results=hybrid_config.default_n_results if hybrid_config else 10,
             fusion_method=hybrid_config.fusion_method if hybrid_config else "rrf",
-            overview_boost=hybrid_config.overview_boost if hybrid_config else 2.5
+            enable_query_expansion=hybrid_config.query_expansion_enabled if (hybrid_config and hasattr(hybrid_config, 'query_expansion_enabled')) else True
         )
 
     async def search(self, request: SearchRequest) -> List[SearchResult]:

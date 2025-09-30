@@ -30,9 +30,9 @@ from src.config import get_config
 from src.storage.chromadb_store import ChromaDBStore
 from src.storage.arangodb_store import ArangoDBGraphStore
 from src.clients.factory import LLMClientFactory
-from src.types.documents.paper import Paper
+from src.types.paper import Paper
 from src.types.document import Document
-from src.api.dependencies import create_default_pipeline
+from src.pipeline.default import create_default_pipeline
 from src.logger import get_logger
 
 logger = get_logger(__name__)
@@ -90,15 +90,19 @@ def reconstruct_paper_from_document(doc: Document, pdf_extractor=None, fetcher=N
                 authors = stored_authors if stored_authors else pdf_authors
 
                 # Create Paper with extracted content but preserve original ID
+                merged_metadata = {**extracted_doc.metadata, **metadata}
+                # Store abstract in metadata if available
+                if "abstract" not in merged_metadata and extracted_doc.metadata.get("abstract"):
+                    merged_metadata["abstract"] = extracted_doc.metadata.get("abstract")
+
                 paper = Paper(
                     id=doc.id,  # Keep original ID
                     content=extracted_doc.content,
-                    metadata={**extracted_doc.metadata, **metadata},  # Merge metadata
+                    metadata=merged_metadata,
                     embedding=doc.embedding,
                     arxiv_id=arxiv_id,
                     title=metadata.get("title", extracted_doc.metadata.get("title")),
                     authors=authors,
-                    abstract=metadata.get("abstract", extracted_doc.metadata.get("abstract")),
                     published_date=metadata.get("published_date"),
                     categories=metadata.get("categories", []),
                 )
@@ -130,26 +134,6 @@ def reconstruct_paper_from_document(doc: Document, pdf_extractor=None, fetcher=N
     # Option 3: Fallback to metadata reconstruction
     if paper is None:
         logger.debug(f"Reconstructing document {doc.id} from metadata only")
-        # Reconstruct code_links from dicts
-        code_links = []
-        for link_data in metadata.get("code_links", []):
-            if isinstance(link_data, dict):
-                from src.types.documents.paper import CodeLink
-                code_links.append(CodeLink.from_dict(link_data))
-
-        # Reconstruct dataset_links from dicts
-        dataset_links = []
-        for link_data in metadata.get("dataset_links", []):
-            if isinstance(link_data, dict):
-                from src.types.documents.paper import DatasetLink
-                dataset_links.append(DatasetLink.from_dict(link_data))
-
-        # Reconstruct references from dicts
-        references = []
-        for ref_data in metadata.get("references", []):
-            if isinstance(ref_data, dict):
-                from src.types.documents.paper import Reference
-                references.append(Reference.from_dict(ref_data))
 
         paper = Paper(
             id=doc.id,
@@ -157,14 +141,11 @@ def reconstruct_paper_from_document(doc: Document, pdf_extractor=None, fetcher=N
             metadata=metadata,
             embedding=doc.embedding,
             arxiv_id=arxiv_id,
-            title=metadata.get("title"),
+            title=metadata.get("title", ""),
             authors=metadata.get("authors", []),
-            abstract=metadata.get("abstract"),
+            url=metadata.get("url"),
             published_date=metadata.get("published_date"),
             categories=metadata.get("categories", []),
-            code_links=code_links,
-            dataset_links=dataset_links,
-            references=references,
         )
 
     return paper
@@ -271,32 +252,44 @@ async def reprocess_all_documents(batch_size: int = 10, dry_run: bool = False):
 
     # Create pipeline (excluding IngestStage initially to avoid chunking issues)
     logger.info("Building reprocessing pipeline...")
-    from src.storage.text_chunker import TextChunker
-    from src.storage.embedder import DocumentEmbedder
-
-    chunker = TextChunker(config.text_chunking)
-    embedder = DocumentEmbedder(llm_client, config.llm.embedding)
 
     pipeline = create_default_pipeline(
-        store=chroma_store,
-        chunker=chunker,
-        embedder=embedder,
         llm_client=llm_client,
-        config=config,
-        graph_store=graph_store,
+        data_repository=chroma_store,
     )
 
     logger.info(f"Pipeline created with {len(pipeline.stages)} stages")
+
+    # Delete old chunks for all parent documents before reprocessing
+    logger.info("Deleting old chunks from previous processing runs...")
+    delete_start = time.time()
+    deleted_chunks = 0
+
+    for parent_doc in parent_docs:
+        # Find all chunks for this parent
+        parent_id = parent_doc.id
+        old_chunks = [doc.id for doc in all_docs if doc.metadata.get("parent_document_id") == parent_id]
+
+        if old_chunks:
+            logger.debug(f"Deleting {len(old_chunks)} old chunks for parent {parent_id}")
+            if not dry_run:
+                chroma_store.delete(old_chunks)
+            deleted_chunks += len(old_chunks)
+
+    delete_time = time.time() - delete_start
+    logger.info(f"Deleted {deleted_chunks} old chunks in {delete_time:.3f}s")
 
     # Process in batches
     logger.info(f"Processing {len(papers)} papers in batches of {batch_size}...")
     processed_count = 0
     error_count = 0
 
-    # Create pipeline context with LLM client
+    # Create pipeline context with LLM client and graph store
     from src.types.pipeline.context import PipelineContext
     pipeline_context = PipelineContext()
     pipeline_context.metadata["llm_client"] = llm_client
+    if graph_store:
+        pipeline_context.metadata["graph_store"] = graph_store
 
     for i in range(0, len(papers), batch_size):
         batch = papers[i : i + batch_size]

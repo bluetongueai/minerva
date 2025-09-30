@@ -12,12 +12,13 @@ logger = get_logger(__name__)
 class SearchTool(Tool):
     """Search documents in the ChromaDB vector store using semantic similarity."""
 
-    def __init__(self, repository: DataRepository, name: str = "search_documents"):
+    def __init__(self, repository: DataRepository = None, hybrid_search_service=None, name: str = "search_documents"):
         """
         Initialize search tool.
 
         Args:
-            repository: ChromaDB repository instance
+            repository: ChromaDB repository instance (deprecated, use hybrid_search_service)
+            hybrid_search_service: HybridSearchService instance for searches
             name: Tool name
         """
         super().__init__(
@@ -25,6 +26,7 @@ class SearchTool(Tool):
             description="Search for documents in the knowledge base using semantic similarity. Returns relevant documents based on the query."
         )
         self.repository = repository
+        self.hybrid_search_service = hybrid_search_service
 
     def _build_parameters(self) -> Dict[str, ToolParameter]:
         """Define search tool parameters."""
@@ -86,12 +88,20 @@ class SearchTool(Tool):
         try:
             logger.debug(f"Searching for: {query[:100]}...")
 
-            # Perform search using repository
-            search_results = self.repository.search(
-                query_text=query,
-                n_results=n_results,
-                where=filter
-            )
+            # Use hybrid search service if available
+            if self.hybrid_search_service:
+                search_results = await self.hybrid_search_service.search(
+                    query=query,
+                    n_results=n_results,
+                    metadata_filter=filter
+                )
+            else:
+                # Fallback to direct repository search (requires embedding function)
+                search_results = self.repository.search(
+                    query_text=query,
+                    n_results=n_results,
+                    where=filter
+                )
 
             # Filter by minimum score if specified
             if min_score is not None:

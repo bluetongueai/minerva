@@ -1,0 +1,14 @@
+Extract all references to datasets for the academic paper below.
+
+For each dataset, extract:
+- name: The common name or colloquial name of the dataset
+- description: A description of the content and purpose of the dataset
+- license: The data set license, if you can determine it. Do not guess, leave blank if unsure.
+- labeled: Is the dataset labeled? Leave blank if unsure.
+- url: The mentioned url of the code, if available
+
+IMPORTANT:
+- Extract ALL dataset mentioned, even if you can't determine how to access it
+
+PAPER:
+{paper_text}

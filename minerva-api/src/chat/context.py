@@ -12,7 +12,7 @@ logger = get_logger(__name__)
 class ContextBuilder:
     """Builder for token-budgeted context windows."""
 
-    def __init__(self, model: str = "gpt-3.5-turbo"):
+    def __init__(self, model: str = "gpt-4o-mini"):
         self.model = model
         self.tokenizer = self._get_tokenizer()
 

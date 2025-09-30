@@ -25,7 +25,8 @@ The pipeline system provides a flexible, modular framework for processing docume
 - **ChunkStage** (`stages/chunk.py`): Chunks documents into smaller pieces using TextChunker
 - **EmbedStage** (`stages/embed.py`): Generates embeddings for documents using LLM clients
 - **IngestStage** (`stages/ingest.py`): Stores documents in vector database (assumes documents are already chunked and embedded)
-- **AnalyzeStage** (`stages/analyze.py`): Uses LLMs to generate structured PaperOverview from Paper documents
+- **AnalyzeStage** (`stages/analyze.py`): Uses LLMs to generate structured PaperOverview from Paper documents via incremental analysis (7 phases)
+- **GraphContextEnrichmentStage** (`stages/graph_context_enrichment.py`): Enriches PaperOverview with citation network and concept graph insights using LLM analysis
 - **FetchArxivStage** (`stages/fetch_arxiv.py`): Fetches papers from ArXiv API and downloads PDFs
 - **ReferenceExtractionStage** (`stages/references.py`): Extracts bibliographic references and citations
 - **CodeExtractionStage** (`stages/code.py`): Identifies code repositories and implementations
@@ -122,17 +123,31 @@ async_stage = LambdaStage(
 
 ### AnalyzeStage for Paper Analysis
 
+The AnalyzeStage uses **incremental analysis** by breaking down the monolithic structured output request into 7 smaller, focused phases:
+
+1. **Basic Metadata** - Title, authors, dates, categories
+2. **Categorization** - Research area, subdomain, topics, tags
+3. **Summary** - Executive summary, problem statement, approach, results, limitations
+4. **Concepts & Contributions** - Key concepts and research contributions
+5. **Technical Details** - Algorithms, models, frameworks, implementation details
+6. **Related Works** - Related papers and relationships
+7. **Impact Metrics** - Citation counts, influence scores, reproducibility
+
+This approach:
+- Reduces failure rates by using smaller requests
+- Enables faster responses (each phase completes quickly)
+- Allows independent retry logic per phase
+- Makes debugging easier with per-phase timing
+
 ```python
 from src.pipeline.stages.analyze import AnalyzeStage
-from src.clients.factory import create_client
 
-# Create LLM client for analysis
-client = create_client("openai", model="gpt-4")
-
-# Create analysis stage
+# Create analysis stage (gets LLM client from context)
 analyze_stage = AnalyzeStage(
-    client=client,
-    prompt_file="path/to/analysis_prompt.txt",  # Optional
+    prompt_path="src/prompts/overview_prompt.txt",  # Optional
+    model="gpt-4o-mini",  # Optional model override
+    temperature=0.3,
+    max_tokens=4000,
     name="PaperAnalysis"
 )
 
@@ -140,16 +155,77 @@ analyze_stage = AnalyzeStage(
 pipeline = (
     PipelineBuilder()
     .add(FetchArxivStage())  # Fetch Paper documents
-    .add(analyze_stage)       # Transform Paper → PaperOverview
+    .add(analyze_stage)       # Transform Paper → PaperOverview (incremental)
     .add(ChunkStage())        # Chunk the PaperOverview content
     .add(EmbedStage(llm_client))  # Generate embeddings
     .add(IngestStage(data_repository))  # Store in vector DB
     .build()
 )
 
-# Process papers
+# Process papers (LLM client passed in context)
+context = PipelineContext(metadata={"llm_client": llm_client})
 papers = [Paper(arxiv_id="2301.00001", ...)]
-overviews = await pipeline.process(papers)
+overviews = await pipeline.process(papers, context)
+```
+
+### GraphContextEnrichmentStage for Citation Network Analysis
+
+The GraphContextEnrichmentStage enriches paper overviews with insights from the citation network and concept graph:
+
+**What it does:**
+1. Fetches citation networks from ArangoDB (papers cited, papers citing this work)
+2. Retrieves related papers by concepts and authors
+3. Uses LLM to analyze graph patterns and extract insights
+4. Updates the overview with graph-informed metadata
+5. Creates new graph edges based on discovered relationships
+
+**Graph insights extracted:**
+- Influential citations and why they matter
+- Citation patterns (e.g., converging research lines)
+- Research lineage and positioning
+- Novel concepts introduced
+- Concept relationships and combinations
+- Missing important concepts
+- Research gaps and potential impact
+- Related works that should be connected
+
+```python
+from src.pipeline.stages.graph_context_enrichment import GraphContextEnrichmentStage
+from src.storage.arangodb_store import ArangoDBGraphStore
+
+# Initialize graph store
+graph_store = ArangoDBGraphStore(graph_config)
+
+# Create enrichment stage
+enrich_stage = GraphContextEnrichmentStage(
+    graph_store=graph_store,  # Optional, can be in context
+    model="gpt-4o-mini",
+    temperature=0.2,
+    max_tokens=2000,
+    citation_depth=2,  # How deep to traverse citations
+    max_related_papers=20,
+    name="GraphEnrichment"
+)
+
+# Use in pipeline (after AnalyzeStage, before or after chunking)
+pipeline = (
+    PipelineBuilder()
+    .add(FetchArxivStage())
+    .add(AnalyzeStage())  # Create initial overview
+    .add(GraphContextEnrichmentStage())  # Enrich with graph context
+    .add(ChunkStage())
+    .add(EmbedStage(llm_client))
+    .add(IngestStage(data_repository))
+    .build()
+)
+
+# Process with both LLM and graph store in context
+context = PipelineContext(metadata={
+    "llm_client": llm_client,
+    "graph_store": graph_store
+})
+papers = [Paper(arxiv_id="2301.00001", ...)]
+enriched = await pipeline.process(papers, context)
 ```
 
 ### FetchArxivStage for Paper Retrieval

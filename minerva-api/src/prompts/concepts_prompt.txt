@@ -1,0 +1,21 @@
+Extract all concepts mentioned or discussed in the academic paper below.
+
+The goal is to build a high level mental framework of the idea presented in the presented
+paper. Specifically pay attention to how concepts connect or contradict.
+
+For each concept, extract:
+- label: A label for the concept
+- description: A general description of the concept at a high, conversational level
+- type: The type of concept (eg: abstract, metaphorical, empirical, theoretical, etc)
+- context: The context in which the concept is being discussed, and how it relates
+  to other named concepts in the document, if any
+- related concepts: Other concepts related to the extracted concept, whether present in this
+  paper or not
+
+IMPORTANT:
+- Extract ALL non-trivial concepts, ignoring universally accepted truths, obvious absurdities,
+  trivial concepts that an educated user should reasonably know, such as spelling or basic
+  arithmatic
+
+PAPER:
+{paper_text}

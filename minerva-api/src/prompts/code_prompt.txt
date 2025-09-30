@@ -1,0 +1,14 @@
+Extract all references to code implementations for the academic paper below.
+
+For each code reference, extract:
+- url: The mentioned url of the code
+
+IMPORTANT:
+- Extract ONLY code from the authors of the paper, presented either as:
+  a. Dataset compilation and pre-processing code
+  b. Training code
+  c. AI model inference or infrastructure code
+- Ignore references to 3rd party libraries and code implementations from other papers
+
+PAPER:
+{paper_text}

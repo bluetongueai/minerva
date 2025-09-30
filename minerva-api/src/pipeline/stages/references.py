@@ -1,35 +1,24 @@
 """Reference extraction stage for document processing pipeline using LLM."""
 
 import re
-from typing import List, Optional, Dict, Any
-from pathlib import Path
+from typing import List, Optional
 from pydantic import BaseModel, Field, ConfigDict
 from src.types.pipeline.stage import PipelineStage
 from src.types.pipeline.context import PipelineContext
-from src.types.document import Document
-from src.types.documents.paper import Reference, Paper
+from src.types.paper import Paper
+from src.types.reference import Reference
 from src.types.llm.message import Message
 from src.config import StructuredOutputConfig, CompletionConfig
+from src.chat.prompt import Prompt
 from src.logger import get_logger
 
 logger = get_logger(__name__)
 
 
-# Pydantic models for structured output
-class ReferenceItem(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-    title: str
-    authors: List[str] = Field(default_factory=list)
-    year: Optional[int] = None
-    venue: Optional[str] = None
-    arxiv_id: Optional[str] = None
-    doi: Optional[str] = None
-    url: Optional[str] = None
-
-
+# Wrapper model for structured output - LLM returns {"references": [...]}
 class ReferencesOutput(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    references: List[ReferenceItem] = Field(default_factory=list)
+    references: List[Reference] = Field(default_factory=list)
 
 
 class ReferenceExtractionStage(PipelineStage):
@@ -37,10 +26,9 @@ class ReferenceExtractionStage(PipelineStage):
 
     def __init__(
         self,
-        prompt_path: str = "src/prompts/reference_extraction_prompt.txt",
+        prompt_path: str = "src/prompts/references_prompt.txt",
         model: Optional[str] = None,
-        temperature: float = 0.0,
-        max_tokens: int = 8000,
+        temperature: float = 0.0
     ):
         """
         Initialize the reference extraction stage.
@@ -49,38 +37,20 @@ class ReferenceExtractionStage(PipelineStage):
             prompt_path: Path to the prompt template file
             model: Model to use for extraction (defaults to config model)
             temperature: LLM temperature for extraction
-            max_tokens: Maximum tokens for LLM response
         """
         super().__init__("ReferenceExtractionStage")
         self.prompt_path = prompt_path
         self.model = model
         self.temperature = temperature
-        self.max_tokens = max_tokens
 
         # Load prompt template
-        self.prompt_template = self._load_prompt()
+        self.prompt = Prompt.load(self.prompt_path)
 
         # Compile regex for finding references section
         self.ref_section_pattern = re.compile(
             r'^(?:References?|Bibliography|Works?\s+Cited|Literature\s+Cited)\s*$',
             re.IGNORECASE | re.MULTILINE
         )
-
-    def _load_prompt(self) -> str:
-        """Load the prompt template from file."""
-        try:
-            prompt_file = Path(self.prompt_path)
-            if prompt_file.exists():
-                return prompt_file.read_text()
-            else:
-                logger.warning(f"Prompt file not found: {self.prompt_path}, using default")
-                return """Extract all bibliographic references from the text below.
-Return a JSON array of references with fields: title, authors (array), year, venue, arxiv_id, doi, url.
-
-{references_text}"""
-        except Exception as e:
-            logger.error(f"Failed to load prompt template: {e}")
-            return "{references_text}"
 
     async def process(
         self,
@@ -95,7 +65,7 @@ Return a JSON array of references with fields: title, authors (array), year, ven
             context: Optional pipeline context
 
         Returns:
-            List of processed documents with extracted references
+            List of processed documents (unchanged), references stored in context
         """
         logger.info(f"Processing {len(documents)} documents for reference extraction")
 
@@ -106,7 +76,7 @@ Return a JSON array of references with fields: title, authors (array), year, ven
 
         llm_client = context.metadata["llm_client"]
 
-        processed_docs = []
+        all_references = []
         total_refs_found = 0
 
         for doc in documents:
@@ -116,7 +86,6 @@ Return a JSON array of references with fields: title, authors (array), year, ven
             ref_section = self._find_reference_section(doc.content)
             if not ref_section or len(ref_section) < 100:
                 logger.warning(f"No substantial reference section found in document {doc.id}")
-                processed_docs.append(doc)
                 continue
 
             logger.debug(f"Found reference section in document {doc.id} ({len(ref_section)} chars)")
@@ -128,26 +97,28 @@ Return a JSON array of references with fields: title, authors (array), year, ven
                     llm_client
                 )
 
-                doc.references = references
+                # Associate each reference with the source paper
+                for ref in references:
+                    ref.source_paper_id = doc.id
+
+                all_references.extend(references)
                 total_refs_found += len(references)
 
                 logger.debug(f"Extracted {len(references)} references from document {doc.id}")
 
             except Exception as e:
                 logger.error(f"Failed to extract references from document {doc.id}: {e}")
-                doc.references = []
-
-            processed_docs.append(doc)
 
         logger.info(f"Extracted {total_refs_found} total references from {len(documents)} documents")
 
         if context:
             context.set_stage_output(self.name, {
+                "references": all_references,
                 "total_references": total_refs_found,
                 "documents_processed": len(documents)
             })
 
-        return processed_docs
+        return documents
 
     async def _extract_references_with_llm(
         self,
@@ -157,43 +128,7 @@ Return a JSON array of references with fields: title, authors (array), year, ven
         """Extract references using LLM with structured output."""
 
         # Build prompt
-        prompt = self.prompt_template.format(references_text=references_text)
-
-        # Define response format
-        response_format = {
-            "type": "json_schema",
-            "json_schema": {
-                "name": "references",
-                "strict": True,
-                "schema": {
-                    "type": "object",
-                    "properties": {
-                        "references": {
-                            "type": "array",
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "title": {"type": "string"},
-                                    "authors": {
-                                        "type": "array",
-                                        "items": {"type": "string"}
-                                    },
-                                    "year": {"type": ["integer", "null"]},
-                                    "venue": {"type": ["string", "null"]},
-                                    "arxiv_id": {"type": ["string", "null"]},
-                                    "doi": {"type": ["string", "null"]},
-                                    "url": {"type": ["string", "null"]}
-                                },
-                                "required": ["title", "authors"],
-                                "additionalProperties": False
-                            }
-                        }
-                    },
-                    "required": ["references"],
-                    "additionalProperties": False
-                }
-            }
-        }
+        formatted_prompt = self.prompt.format(references_text=references_text)
 
         # Call LLM
         try:
@@ -205,16 +140,12 @@ Return a JSON array of references with fields: title, authors (array), year, ven
             )
 
             # Configure completion
-            from src.config import get_config
-            config = get_config()
-
             completion_config = CompletionConfig(
-                model=self.model or "gpt-4o-mini",  # Default to gpt-4o-mini for structured output support
+                model=self.model or "gpt-4o-mini",
                 temperature=self.temperature,
-                max_tokens=self.max_tokens
             )
 
-            messages = [Message(role="user", content=prompt)]
+            messages = [Message(role="user", content=formatted_prompt)]
 
             # Get structured analysis from LLM
             result: ReferencesOutput = await llm_client.complete_structured(
@@ -223,21 +154,7 @@ Return a JSON array of references with fields: title, authors (array), year, ven
                 completion_config=completion_config
             )
 
-            # Convert to Reference objects
-            references = []
-            for ref_item in result.references:
-                ref = Reference(
-                    title=ref_item.title,
-                    authors=ref_item.authors,
-                    year=ref_item.year,
-                    venue=ref_item.venue,
-                    arxiv_id=ref_item.arxiv_id,
-                    doi=ref_item.doi,
-                    url=ref_item.url
-                )
-                references.append(ref)
-
-            return references
+            return result.references
 
         except Exception as e:
             logger.error(f"LLM reference extraction failed: {e}")

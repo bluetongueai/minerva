@@ -2,6 +2,50 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with the Minerva project.
 
+## Quick Reference (Critical Facts)
+
+**These are the most important things to know when working with this codebase:**
+
+### Running Commands
+```bash
+# Run bins (executables in bin/ directory)
+uv run bin/reprocess-all                    # Correct way
+# NOT: uv run python bin/reprocess-all     # Wrong!
+
+# Run API server
+uv run api
+```
+
+### Configuration
+- **Env var prefix**: `ARXIV_RAG_` with double underscores `__` for nesting
+- **ChromaDB collection name**: `arxiv_papers` (NOT "documents")
+- **Config location**: `./config.json` (optional) or environment variables
+- **Tools enabled by default**: `config.tools.enabled = True` (max_iterations: 10)
+
+### API Routes
+All routes are defined in `src/api/routes/` and registered in `src/api/routes/__init__.py`:
+- `health_router` → prefix: `/api` (health endpoint)
+- `document_router` → prefix: `/api/documents` (includes ArXiv endpoints)
+- `chat_router` → prefix: `/api/chat` (stateless - client manages history)
+
+Root endpoint `/` returns API info with links to docs.
+
+**Key endpoints:**
+- ArXiv fetch: `POST /api/documents/arxiv/{arxiv_id}`
+- Chat filtered: `POST /api/chat/filtered`
+- Get PDF: `GET /api/documents/{id}/pdf`
+- List docs: `GET /api/documents/` (excludes chunks automatically)
+- Hybrid search: `POST /api/documents/search`
+
+### Common Mistakes to Avoid
+1. ❌ Running bins with `python`: Use `uv run bin/script-name`
+2. ❌ Looking for collection "documents": It's `arxiv_papers`
+3. ❌ Using wrong env prefix: Must be `ARXIV_RAG_`
+4. ❌ Expecting server-side chat history: It's stateless
+5. ❌ Assuming tools are disabled: They're enabled by default
+
+---
+
 ## Project Overview
 
 **Minerva** is a full-stack research intelligence system for exploring and understanding academic papers. It combines a FastAPI-based RAG (Retrieval-Augmented Generation) backend with a minimal vanilla TypeScript frontend to provide semantic search, conversational AI, and knowledge graph capabilities for academic research.
@@ -55,7 +99,12 @@ cd minerva-api
 uv sync
 
 # Run API server (localhost:8000)
-uv run uvicorn src.api.main:app --reload
+uv run api
+
+# Run bin scripts (executables in bin/ directory)
+uv run bin/reprocess-all                    # Reprocess all documents through pipeline
+uv run bin/reprocess-all --batch-size 5     # Reprocess with smaller batches
+uv run bin/reprocess-all --dry-run          # Test without writing changes
 
 # Run tests
 uv run pytest
@@ -265,38 +314,46 @@ Both backend and frontend use environment-based configuration:
 ### Backend (`minerva-api/src/config.py`)
 
 Configuration loads from (in precedence order):
-1. Environment variables (highest)
-2. JSON config files
-3. Default values (lowest)
+1. Environment variables with prefix `ARXIV_RAG_` (highest)
+2. JSON config file at `./config.json` (if exists)
+3. Default values from Pydantic models (lowest)
 
 **Key Configuration Areas**:
-- `api`: Server settings (host, port, CORS)
-- `vector_store`: ChromaDB settings
-- `graph_store`: ArangoDB connection
-- `llm`: Provider credentials and models
-- `chunking`: Text splitting strategies
-- `embedding`: Model selection, batch sizes
-- `tools`: Agent system (enabled, max_iterations)
-- `hybrid_search`: Fusion method, weights
+- `api`: APIConfig - Server settings (host, port, CORS, rate_limit)
+- `vector_store`: VectorStoreConfig - ChromaDB settings
+  - **Default collection name**: `arxiv_papers` (NOT "documents")
+  - **Default persist directory**: `./data/chroma`
+- `graph_store`: GraphStoreConfig - ArangoDB connection
+- `llm`: LLMConfig - Provider credentials and models
+  - `client`: LLMClientConfig - Connection settings
+  - `completion`: CompletionConfig - Generation settings
+  - `embedding`: EmbeddingConfig - Embedding settings
+- `text_chunking`: TextChunkingConfig - Text splitting strategies
+- `processing`: ProcessingConfig - Batch sizes, workers
+- `arxiv`: ArxivConfig - ArXiv fetcher settings
+- `tools`: ToolsConfig - Agent system (enabled: true by default, max_iterations: 10)
+- `searx`: SearxConfig - Web search integration
+- `hybrid_search`: HybridSearchConfig - Fusion method, weights, overview_boost
 
-**Environment Variables**:
+**Environment Variables** (use prefix ARXIV_RAG_):
 ```bash
-# LLM Providers
-OPENAI_API_KEY=sk-...
-ANTHROPIC_API_KEY=sk-ant-...
-# Or generic
-LLM_API_KEY=...
-LLM_API_URL=http://localhost:11434
+# LLM Providers (supports 15+ providers)
+ARXIV_RAG_LLM__CLIENT__API_KEY=sk-...
+ARXIV_RAG_LLM__CLIENT__PROVIDER=openai  # or anthropic, ollama, etc.
 
 # Database
-CHROMA_PERSIST_DIRECTORY=data/chroma
-ARANGODB_HOST=localhost
-ARANGODB_PORT=8529
+ARXIV_RAG_VECTOR_STORE__PERSIST_DIRECTORY=./data/chroma
+ARXIV_RAG_VECTOR_STORE__COLLECTION_NAME=arxiv_papers
+ARXIV_RAG_GRAPH_STORE__HOST=localhost
+ARXIV_RAG_GRAPH_STORE__PORT=8529
+ARXIV_RAG_GRAPH_STORE__PASSWORD=changeme
 
 # API
-API_HOST=0.0.0.0
-API_PORT=8000
+ARXIV_RAG_API__HOST=0.0.0.0
+ARXIV_RAG_API__PORT=8000
 ```
+
+**Important**: The environment variable prefix is `ARXIV_RAG_` with double underscores `__` for nested config paths.
 
 ### Frontend (`minerva-ui/`)
 
@@ -307,26 +364,29 @@ Configuration via Vite and environment:
 
 ## API Endpoints
 
-### Document Management
-- `POST /api/documents/upload` - Upload PDF with processing
-- `GET /api/documents/` - List documents (paginated)
+### Document Management (all under /api/documents)
+- `POST /api/documents/` - Create document with optional pipeline processing
+- `GET /api/documents/` - List parent documents (excludes chunks, paginated)
 - `GET /api/documents/{id}` - Retrieve document by ID
-- `GET /api/documents/{id}/pdf` - Download PDF file
+- `PUT /api/documents/{id}` - Update document
 - `DELETE /api/documents/{id}` - Delete document
+- `POST /api/documents/batch` - Batch create multiple documents
+- `POST /api/documents/upload` - Upload PDF with permanent storage and processing
+- `GET /api/documents/{id}/pdf` - Retrieve stored PDF file for rendering
 
-### ArXiv Integration
-- `POST /api/documents/arxiv/{arxiv_id}` - Fetch single paper
-- `POST /api/documents/arxiv/search` - Search and fetch papers
-- `POST /api/documents/arxiv/batch` - Batch fetch by IDs
+### ArXiv Integration (all under /api/documents/arxiv)
+- `POST /api/documents/arxiv/{arxiv_id}` - Fetch single paper by ArXiv ID
+- `POST /api/documents/arxiv/search` - Search ArXiv and optionally download/process papers
+- `POST /api/documents/arxiv/batch` - Batch fetch multiple papers by IDs
 
-### Search
-- `POST /api/documents/` (with SearchRequest) - Semantic search
-- `POST /api/documents/search/metadata` - Metadata filtering
+### Search (under /api/documents)
+- `POST /api/documents/search` - Hybrid search (vector + graph fusion with automatic query classification)
+- `POST /api/documents/search/metadata` - Metadata-based filtering
 
-### Chat
-- `POST /api/chat/` - Chat with entire index
-- `POST /api/chat/filtered` - Chat with metadata filtering
-- `POST /api/chat/paper/{arxiv_id}` - Chat about specific paper
+### Chat (all under /api/chat)
+- `POST /api/chat/` - Chat with entire document index (stateless)
+- `POST /api/chat/filtered` - Chat with metadata-filtered documents (stateless)
+- `POST /api/chat/paper/{arxiv_id}` - Chat about specific paper (stateless)
 
 ### Health
 - `GET /api/health` - Service health with dependency status
@@ -372,11 +432,20 @@ Each major module has detailed documentation in its own `CLAUDE.md`:
 ### Backend
 
 1. **UV Package Manager**: Use `uv run` for all Python commands, not `pip`
+   - Run scripts: `uv run bin/script-name` (NOT `uv run python bin/script-name`)
+   - Run API server: `uv run api`
 2. **Python 3.13**: Required (specified in `.python-version`)
 3. **Document Storage**: All document types stored uniformly in ChromaDB
+   - **Default collection name**: `arxiv_papers` (NOT "documents")
+   - Access via `config.vector_store.collection_name`
 4. **PDF Storage**: Permanent storage in `data/pdfs/` with deduplication
+   - Organized into `arxiv/` and `uploads/` subdirectories
+   - Hash-based deduplication via SHA256
 5. **Stateless Chat**: No server-side conversation persistence
-6. **Agent Loop**: Tools disabled by default, enable via `config.tools.enabled`
+   - Client must send full message history with each request
+6. **Agent Loop**: Tools ENABLED by default (`config.tools.enabled = True`)
+   - Max iterations: 10
+   - Parallel execution: false by default
 7. **Async-First**: All processing stages and services use async/await
 
 ### Frontend
@@ -528,7 +597,7 @@ Currently manual testing via browser:
 
 ```bash
 # Production server
-uv run uvicorn src.api.main:app --host 0.0.0.0 --port 8000 --workers 4
+uv run api
 
 # With reverse proxy (recommended)
 # Nginx/Caddy handles SSL termination and static files
