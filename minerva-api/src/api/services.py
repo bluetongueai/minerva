@@ -57,58 +57,45 @@ class DocumentService:
         pipeline: Optional[Pipeline] = None
     ) -> DocumentResponse:
         """Create a new document with optional pipeline processing."""
+        from src.types.documents.paper import Paper
+
         logger.info(f"Creating document with title: {request.title}")
 
-        # Create base document - all documents are stored the same way
-        # Paper-specific fields go into metadata
-        metadata = {
-            **request.metadata,
-            "title": request.title,
-            "source": request.source.value,
-            "created_at": datetime.utcnow().isoformat()
-        }
-
-        # Add arxiv-specific metadata if provided
-        if request.arxiv_id:
-            metadata["arxiv_id"] = request.arxiv_id
-        if request.authors:
-            metadata["authors"] = request.authors
-        if request.categories:
-            metadata["categories"] = request.categories
-
-        document = Document(
+        # Create Paper object so extraction stages can process it
+        document = Paper(
             id=str(uuid.uuid4()),
             content=request.content,
-            metadata=metadata
+            title=request.title or "Untitled",
+            authors=request.authors or [],
+            abstract="",  # Will be extracted if available
+            arxiv_id=request.arxiv_id or "",
+            categories=request.categories or [],
+            metadata={
+                **request.metadata,
+                "source": request.source.value,
+                "created_at": datetime.utcnow().isoformat()
+            }
         )
 
-        # Process through pipeline if configured
-        if pipeline and request.pipeline_config:
-            logger.debug(f"Processing document through pipeline")
-            context = PipelineContext()
-            # Inject LLM client into context for AnalyzeStage
-            if self.llm_client:
-                context.metadata['llm_client'] = self.llm_client
-            processed_docs = await pipeline.execute([document], context)
+        # ALWAYS process through pipeline (handles extraction, chunking, embedding, and storage)
+        if not pipeline:
+            raise ValueError("Pipeline is required for document creation")
 
-            if processed_docs:
-                document = processed_docs[0]
-                logger.info(f"Document processed through pipeline: {document.id}")
-        else:
-            # Direct storage without pipeline
-            if request.pipeline_config and request.pipeline_config.chunk_documents:
-                chunks = self.chunker.chunk_document(document)
-                logger.debug(f"Document chunked into {len(chunks)} pieces")
-            else:
-                chunks = [document]
+        logger.debug(f"Processing document through pipeline")
+        context = PipelineContext()
+        # Inject LLM client into context for AnalyzeStage
+        if self.llm_client:
+            context.metadata['llm_client'] = self.llm_client
+        processed_docs = await pipeline.execute([document], context)
 
-            if request.pipeline_config and request.pipeline_config.generate_embeddings:
-                chunks = await self.embedder.embed_documents(chunks)
-                logger.debug(f"Generated embeddings for {len(chunks)} chunks")
+        if not processed_docs:
+            raise ValueError("Pipeline did not return any documents")
 
-            doc_ids = self.store.insert(chunks)
-            document.id = doc_ids[0] if doc_ids else document.id
-            document.metadata["chunk_count"] = len(chunks)
+        # Pipeline returns chunks that were already stored by IngestStage
+        logger.info(f"Document processed through pipeline: {len(processed_docs)} documents/chunks created")
+        # Use first chunk for response metadata (parent document)
+        document = processed_docs[0]
+        document.metadata["chunk_count"] = len(processed_docs)
 
         return DocumentResponse(
             id=document.id,
@@ -177,11 +164,37 @@ class DocumentService:
         limit: int = 10,
         offset: int = 0
     ) -> Tuple[List[DocumentResponse], int]:
-        """List documents with pagination."""
-        logger.debug(f"Listing documents: limit={limit}, offset={offset}")
+        """
+        List parent documents only (excludes chunks) with pagination.
 
-        documents = self.store.list_all(limit=limit, offset=offset)
-        total = self.store.count()
+        Chunks are internal to the RAG pipeline and should never be exposed via API.
+        The limit and offset apply to parent documents only, not the total collection.
+        """
+        logger.debug(f"Listing parent documents: limit={limit}, offset={offset}")
+
+        # Fetch all documents from store (chunks + parents)
+        all_documents = self.store.list_all()
+
+        # Filter to parent documents only (no chunk_index in metadata)
+        parent_documents = [
+            doc for doc in all_documents
+            if doc.metadata.get("chunk_index") is None
+        ]
+
+        # Deduplicate by arxiv_id or original_filename
+        seen_keys = set()
+        unique_parents = []
+        for doc in parent_documents:
+            key = doc.metadata.get("arxiv_id") or doc.metadata.get("original_filename") or doc.id
+            if key not in seen_keys:
+                seen_keys.add(key)
+                unique_parents.append(doc)
+
+        # Apply pagination to parent documents
+        total_parents = len(unique_parents)
+        paginated_documents = unique_parents[offset:offset + limit]
+
+        logger.debug(f"Found {total_parents} parent documents, returning {len(paginated_documents)} after pagination")
 
         responses = [
             DocumentResponse(
@@ -191,10 +204,10 @@ class DocumentService:
                 created_at=datetime.fromisoformat(doc.metadata.get("created_at", datetime.utcnow().isoformat())),
                 has_embedding=doc.embedding is not None
             )
-            for doc in documents
+            for doc in paginated_documents
         ]
 
-        return responses, total
+        return responses, total_parents
 
 
 class SearchService:
@@ -218,9 +231,11 @@ class SearchService:
         # Initialize hybrid search service
         self.hybrid_service = HybridSearchService(
             vector_store=store,
+            embedder=embedder,
             graph_store=graph_store if (hybrid_config and hybrid_config.enabled) else None,
             default_n_results=hybrid_config.default_n_results if hybrid_config else 10,
-            fusion_method=hybrid_config.fusion_method if hybrid_config else "rrf"
+            fusion_method=hybrid_config.fusion_method if hybrid_config else "rrf",
+            overview_boost=hybrid_config.overview_boost if hybrid_config else 2.5
         )
 
     async def search(self, request: SearchRequest) -> List[SearchResult]:

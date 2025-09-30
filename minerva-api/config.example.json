@@ -122,5 +122,21 @@
     "enabled": true,
     "max_iterations": 10,
     "parallel_execution": false
+  },
+
+  "searx": {
+    "enabled": true,
+    "url": "http://localhost:8080",
+    "timeout": 60
+  },
+
+  "hybrid_search": {
+    "enabled": true,
+    "fusion_method": "rrf",
+    "vector_weight": 0.6,
+    "graph_weight": 0.4,
+    "rrf_k": 60,
+    "default_n_results": 10,
+    "overview_boost": 2.5
   }
 }

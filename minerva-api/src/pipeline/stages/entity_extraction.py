@@ -132,13 +132,24 @@ class EntityExtractionStage(PipelineStage):
         for paper in documents:
             logger.debug(f"Extracting entities from paper {paper.id}")
 
-            # Combine title, abstract, and content for entity extraction
-            text = f"{paper.title} {paper.abstract} {paper.content}"
+            try:
+                # Combine title, abstract, and content for entity extraction
+                # Handle None values safely
+                title = paper.title or ""
+                abstract = paper.abstract or ""
+                content = paper.content or ""
+                text = f"{title} {abstract} {content}"
 
-            # Extract different entity types
-            concepts = self._extract_concepts(text, paper)
-            organizations = self._extract_organizations(text, paper)
-            tools = self._extract_tools(text, paper)
+                # Extract different entity types
+                concepts = self._extract_concepts(text, paper)
+                organizations = self._extract_organizations(text, paper)
+                tools = self._extract_tools(text, paper)
+            except Exception as e:
+                logger.error(f"Failed to extract entities from paper {paper.id}: {e}", exc_info=True)
+                # Set empty defaults
+                concepts = set()
+                organizations = set()
+                tools = set()
 
             # Store in paper metadata
             if not paper.metadata:

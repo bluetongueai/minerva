@@ -1,0 +1,21 @@
+Extract all bibliographic references from the REFERENCES section of the academic paper below.
+
+For each reference, extract:
+- title: The title of the referenced work (REQUIRED)
+- authors: List of author names (extract as many as you can identify)
+- year: Publication year as integer (if present)
+- venue: Conference or journal name (if present)
+- arxiv_id: ArXiv ID if mentioned (format: XXXX.XXXXX)
+- doi: DOI if mentioned (format: 10.XXXX/...)
+- url: Any URL mentioned
+
+IMPORTANT:
+- Extract ALL references, not just a subset - papers typically have 15-30+ references
+- The title field is required for each reference
+- Include as much information as you can find for each reference
+- Extract complete author lists when possible
+- Preserve exact titles
+- Omit fields that are not present in the reference
+
+REFERENCES SECTION:
+{references_text}

@@ -6,12 +6,17 @@ import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/divider/divider.js';
 import { setBasePath } from '@shoelace-style/shoelace/dist/utilities/base-path.js';
 import * as pdfjsLib from 'pdfjs-dist';
+import { marked } from 'marked';
+import DOMPurify from 'dompurify';
 
 // Set Shoelace base path for icons
 setBasePath('https://cdn.jsdelivr.net/npm/@shoelace-style/shoelace@2.19.1/cdn/');
 
-// Configure PDF.js worker
-pdfjsLib.GlobalWorkerOptions.workerSrc = `//cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjsLib.version}/pdf.worker.min.js`;
+// Configure PDF.js worker - use locally bundled worker
+pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
+  'pdfjs-dist/build/pdf.worker.min.mjs',
+  import.meta.url
+).toString();
 
 // API configuration (proxied through Vite dev server)
 const API_BASE_URL = '';
@@ -26,12 +31,16 @@ interface AppState {
   } | null;
   conversationHistory: Array<{ role: 'user' | 'assistant'; content: string }>;
   isLoading: boolean;
+  documents: Array<any>;
+  sidebarCollapsed: boolean;
 }
 
 const state: AppState = {
   currentPaper: null,
   conversationHistory: [],
   isLoading: false,
+  documents: [],
+  sidebarCollapsed: false,
 };
 
 // UI Elements
@@ -43,11 +52,14 @@ const elements = {
   statusBadge: document.getElementById('status-badge') as any,
   emptyState: document.getElementById('empty-state') as HTMLElement,
   pdfContainer: document.getElementById('pdf-container') as HTMLElement,
-  pdfCanvas: document.getElementById('pdf-canvas') as HTMLCanvasElement,
   chatMessages: document.getElementById('chat-messages') as HTMLElement,
   chatForm: document.getElementById('chat-form') as HTMLFormElement,
   chatInput: document.getElementById('chat-input') as any,
   sendBtn: document.getElementById('send-btn') as any,
+  documentSidebar: document.getElementById('document-sidebar') as HTMLElement,
+  documentList: document.getElementById('document-list') as HTMLElement,
+  toggleSidebar: document.getElementById('toggle-sidebar') as HTMLButtonElement,
+  refreshDocsBtn: document.getElementById('refresh-docs-btn') as any,
 };
 
 // Status management
@@ -61,19 +73,31 @@ async function renderPDF(pdfBlob: Blob) {
   try {
     const arrayBuffer = await pdfBlob.arrayBuffer();
     const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
-    const page = await pdf.getPage(1);
 
-    const viewport = page.getViewport({ scale: 1.5 });
-    const canvas = elements.pdfCanvas;
-    const context = canvas.getContext('2d')!;
+    // Clear previous content
+    elements.pdfContainer.innerHTML = '';
 
-    canvas.width = viewport.width;
-    canvas.height = viewport.height;
+    // Render all pages
+    const scale = 1.5;
+    for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
+      const page = await pdf.getPage(pageNum);
+      const viewport = page.getViewport({ scale });
 
-    await page.render({
-      canvasContext: context,
-      viewport: viewport,
-    } as any).promise;
+      // Create canvas for this page
+      const canvas = document.createElement('canvas');
+      canvas.className = 'pdf-canvas max-w-full mb-8';
+      const context = canvas.getContext('2d')!;
+
+      canvas.width = viewport.width;
+      canvas.height = viewport.height;
+
+      await page.render({
+        canvasContext: context,
+        viewport: viewport,
+      } as any).promise;
+
+      elements.pdfContainer.appendChild(canvas);
+    }
 
     elements.emptyState.classList.add('hidden');
     elements.pdfContainer.classList.remove('hidden');
@@ -88,43 +112,50 @@ async function renderPDF(pdfBlob: Blob) {
 async function searchArxiv(query: string) {
   try {
     state.isLoading = true;
-    setStatus('Searching arXiv...', 'primary');
+    setStatus('Fetching arXiv paper...', 'primary');
 
-    const response = await fetch(`${API_BASE_URL}/arxiv/fetch`, {
+    // Use the correct endpoint: POST /api/documents/arxiv/{arxiv_id}
+    const response = await fetch(`${API_BASE_URL}/api/documents/arxiv/${encodeURIComponent(query)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ arxiv_id: query }),
     });
 
-    if (!response.ok) throw new Error('Failed to fetch paper');
+    if (!response.ok) {
+      const error = await response.text();
+      console.error('Failed to fetch paper:', error);
+      throw new Error('Failed to fetch paper');
+    }
 
     const data = await response.json();
+    console.log('ArXiv paper fetched:', data);
+
     state.currentPaper = {
-      id: data.arxiv_id,
-      title: data.title,
+      id: data.metadata?.arxiv_id,
+      title: data.metadata?.title || 'Untitled',
       documentId: data.id,
     };
 
-    setStatus('Fetching PDF...', 'primary');
-
-    // Fetch the PDF
-    const pdfResponse = await fetch(`${API_BASE_URL}/documents/${data.id}`);
-    if (!pdfResponse.ok) throw new Error('Failed to fetch PDF');
-
-    const pdfData = await pdfResponse.json();
-    if (pdfData.pdf_path) {
-      // Try to load the PDF from the server
-      const pdfFileResponse = await fetch(`${API_BASE_URL}/pdfs/${pdfData.pdf_path}`);
-      if (pdfFileResponse.ok) {
-        const pdfBlob = await pdfFileResponse.blob();
-        state.currentPaper.pdfBlob = pdfBlob;
-        await renderPDF(pdfBlob);
+    // Try to load the PDF if available
+    if (data.metadata?.pdf_path) {
+      try {
+        setStatus('Loading PDF...', 'primary');
+        const pdfResponse = await fetch(`${API_BASE_URL}/api/documents/${data.id}/pdf`);
+        if (pdfResponse.ok) {
+          const pdfBlob = await pdfResponse.blob();
+          state.currentPaper.pdfBlob = pdfBlob;
+          await renderPDF(pdfBlob);
+        } else {
+          console.warn('Could not load PDF:', pdfResponse.status);
+        }
+      } catch (pdfError) {
+        console.warn('Error loading PDF:', pdfError);
       }
     }
 
     enableChat();
     setStatus('Paper loaded', 'success');
-    addChatMessage('assistant', `Paper loaded: ${data.title}. How can I help you understand it?`);
+    addChatMessage('assistant', `Paper loaded: ${state.currentPaper.title}. How can I help you understand it?`);
+    fetchDocuments(); // Refresh document list
   } catch (error: any) {
     console.error('Error searching arXiv:', error);
     setStatus('Failed to fetch paper', 'danger');
@@ -142,24 +173,32 @@ async function uploadPDF(file: File) {
     const formData = new FormData();
     formData.append('file', file);
 
-    const response = await fetch(`${API_BASE_URL}/documents/upload`, {
+    // Use the correct endpoint: POST /api/documents/upload
+    const response = await fetch(`${API_BASE_URL}/api/documents/upload`, {
       method: 'POST',
       body: formData,
     });
 
-    if (!response.ok) throw new Error('Failed to upload PDF');
+    if (!response.ok) {
+      const error = await response.text();
+      console.error('Failed to upload PDF:', error);
+      throw new Error('Failed to upload PDF');
+    }
 
     const data = await response.json();
+    console.log('PDF uploaded:', data);
+
     state.currentPaper = {
       documentId: data.id,
-      title: file.name,
+      title: data.metadata?.title || data.metadata?.original_filename || file.name,
       pdfBlob: file,
     };
 
     await renderPDF(file);
     enableChat();
     setStatus('PDF uploaded', 'success');
-    addChatMessage('assistant', `PDF uploaded: ${file.name}. Ask me anything about it!`);
+    addChatMessage('assistant', `PDF uploaded: ${state.currentPaper.title}. Ask me anything about it!`);
+    fetchDocuments(); // Refresh document list
   } catch (error) {
     console.error('Error uploading PDF:', error);
     setStatus('Failed to upload PDF', 'danger');
@@ -186,7 +225,15 @@ function addChatMessage(role: 'user' | 'assistant', content: string) {
       ? 'bg-blue-500 text-white'
       : 'bg-gray-100 text-gray-900'
   }`;
-  bubble.textContent = content;
+
+  // Render markdown for assistant messages, plain text for user
+  if (role === 'assistant') {
+    const html = marked.parse(content) as string;
+    bubble.innerHTML = DOMPurify.sanitize(html);
+    bubble.classList.add('prose', 'prose-sm', 'max-w-none');
+  } else {
+    bubble.textContent = content;
+  }
 
   messageDiv.appendChild(bubble);
   elements.chatMessages.appendChild(messageDiv);
@@ -205,25 +252,162 @@ async function sendMessage(message: string) {
   try {
     setStatus('Thinking...', 'primary');
 
-    const response = await fetch(`${API_BASE_URL}/api/chat`, {
+    // Convert conversation history to API format
+    const messages = state.conversationHistory.map(msg => ({
+      role: msg.role,
+      content: msg.content
+    }));
+
+    const response = await fetch(`${API_BASE_URL}/api/chat/filtered`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        query: message,
-        conversation_history: state.conversationHistory.slice(0, -1), // Exclude the message we just added
-        document_ids: [state.currentPaper.documentId],
+        messages: messages,
+        metadata_filter: {
+          parent_document_id: state.currentPaper.documentId
+        },
+        max_context_documents: 5,
+        include_sources: true
       }),
     });
 
-    if (!response.ok) throw new Error('Failed to get response');
+    if (!response.ok) {
+      const errorText = await response.text();
+      console.error('Chat API error:', response.status, errorText);
+      throw new Error('Failed to get response');
+    }
 
     const data = await response.json();
-    addChatMessage('assistant', data.response || data.answer || 'I apologize, but I could not generate a response.');
-    setStatus('Paper loaded', 'success');
+    addChatMessage('assistant', data.response || 'I apologize, but I could not generate a response.');
+    setStatus('Document loaded', 'success');
   } catch (error) {
     console.error('Error sending message:', error);
     addChatMessage('assistant', 'Sorry, I encountered an error processing your question.');
     setStatus('Error', 'danger');
+  }
+}
+
+// Fetch document list
+async function fetchDocuments() {
+  try {
+    // API excludes chunks by default - they're only for RAG, not UI
+    const response = await fetch(`${API_BASE_URL}/api/documents/?limit=1000`);
+    if (!response.ok) throw new Error('Failed to fetch documents');
+
+    const data = await response.json();
+    console.log('Fetched documents:', data.total, 'documents');
+
+    state.documents = data.documents;
+    renderDocumentList();
+  } catch (error) {
+    console.error('Error fetching documents:', error);
+  }
+}
+
+// Render document list
+function renderDocumentList() {
+  if (state.documents.length === 0) {
+    elements.documentList.innerHTML = `
+      <div class="text-center text-gray-400 text-xs py-8 px-4">
+        No documents yet
+      </div>
+    `;
+    return;
+  }
+
+  elements.documentList.innerHTML = state.documents.map(doc => {
+    const title = doc.metadata?.title || doc.metadata?.original_filename || 'Untitled';
+    const truncatedTitle = title.length > 40 ? title.substring(0, 37) + '...' : title;
+    const isActive = state.currentPaper?.documentId === doc.id;
+
+    return `
+      <div class="document-item ${isActive ? 'bg-blue-50' : 'hover:bg-gray-50'} px-4 py-3 cursor-pointer border-b border-gray-100 transition-colors" data-doc-id="${doc.id}">
+        <div class="text-sm font-medium text-gray-900 leading-tight">${truncatedTitle}</div>
+        ${doc.metadata?.arxiv_id ? `<div class="text-xs text-gray-500 mt-1">arXiv: ${doc.metadata.arxiv_id}</div>` : ''}
+      </div>
+    `;
+  }).join('');
+
+  // Add click listeners
+  elements.documentList.querySelectorAll('.document-item').forEach(item => {
+    item.addEventListener('click', () => {
+      const docId = item.getAttribute('data-doc-id');
+      if (docId) selectDocument(docId);
+    });
+  });
+}
+
+// Select a document
+async function selectDocument(docId: string) {
+  try {
+    setStatus('Loading document...', 'primary');
+
+    const doc = state.documents.find(d => d.id === docId);
+    if (!doc) {
+      console.error('Document not found:', docId);
+      return;
+    }
+
+    state.currentPaper = {
+      documentId: docId,
+      title: doc.metadata?.title || doc.metadata?.original_filename || 'Untitled',
+      id: doc.metadata?.arxiv_id,
+    };
+
+    // Try to load PDF if available
+    let pdfLoaded = false;
+    if (doc.metadata?.pdf_path) {
+      try {
+        console.log('Loading PDF from:', `/api/documents/${docId}/pdf`);
+        const pdfResponse = await fetch(`${API_BASE_URL}/api/documents/${docId}/pdf`);
+        console.log('PDF response status:', pdfResponse.status);
+
+        if (pdfResponse.ok) {
+          const pdfBlob = await pdfResponse.blob();
+          console.log('PDF blob size:', pdfBlob.size);
+          state.currentPaper.pdfBlob = pdfBlob;
+          await renderPDF(pdfBlob);
+          pdfLoaded = true;
+        } else {
+          console.error('Failed to fetch PDF:', pdfResponse.status, pdfResponse.statusText);
+        }
+      } catch (error) {
+        console.error('Error loading PDF:', error);
+      }
+    } else {
+      console.log('No pdf_path in document metadata');
+    }
+
+    if (!pdfLoaded) {
+      // Show empty state if no PDF available
+      elements.pdfContainer.classList.add('hidden');
+      elements.emptyState.classList.remove('hidden');
+    }
+
+    enableChat();
+    setStatus('Document loaded', 'success');
+    addChatMessage('assistant', `Document loaded: ${state.currentPaper.title}. How can I help you understand it?`);
+    renderDocumentList(); // Re-render to highlight active document
+  } catch (error) {
+    console.error('Error selecting document:', error);
+    setStatus('Failed to load document', 'danger');
+  }
+}
+
+// Toggle sidebar
+function toggleSidebar() {
+  state.sidebarCollapsed = !state.sidebarCollapsed;
+
+  if (state.sidebarCollapsed) {
+    elements.documentSidebar.style.marginLeft = '-16rem'; // -w-64
+    elements.toggleSidebar.style.left = '0';
+    const icon = elements.toggleSidebar.querySelector('sl-icon');
+    if (icon) icon.setAttribute('name', 'chevron-right');
+  } else {
+    elements.documentSidebar.style.marginLeft = '0';
+    elements.toggleSidebar.style.left = '16rem'; // w-64
+    const icon = elements.toggleSidebar.querySelector('sl-icon');
+    if (icon) icon.setAttribute('name', 'chevron-left');
   }
 }
 
@@ -257,6 +441,15 @@ elements.chatForm.addEventListener('submit', (e: Event) => {
   if (message) sendMessage(message);
 });
 
+elements.toggleSidebar.addEventListener('click', () => {
+  toggleSidebar();
+});
+
+elements.refreshDocsBtn.addEventListener('click', () => {
+  fetchDocuments();
+});
+
 // Initialize
 console.log('Minerva initialized');
 setStatus('Ready', 'success');
+fetchDocuments();

@@ -140,6 +140,7 @@ class BaseLLMClient(LLMClient):
             content = response.choices[0].message.content
             finish_reason = response.choices[0].finish_reason
 
+            logger.debug(f"LLM response content: {content}")
             logger.trace(f"Response finish reason: {finish_reason}, Content length: {len(content) if content else 0}")
 
             # Extract tool calls if present
@@ -219,6 +220,7 @@ class BaseLLMClient(LLMClient):
             try:
                 response = await self.complete(messages, config)
 
+                logger.debug(f"Structured LLM response content: {response.content}")
                 logger.trace(f"Parsing JSON response of length {len(response.content)}")
                 parsed_data = json.loads(response.content)
 

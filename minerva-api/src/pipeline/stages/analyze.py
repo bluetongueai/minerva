@@ -46,7 +46,7 @@ class ContributionModel(BaseModel):
 class TechnicalDetailModel(BaseModel):
     model_config = ConfigDict(extra='forbid')
     name: str
-    detail_type: str = Field(pattern="^(algorithm|model|framework|technique|metric)$")
+    detail_type: str = Field(pattern="^(algorithm|model|framework|technique|metric|interface|architecture|system|tool|library|method)$")
     description: str
     complexity: Optional[str] = None
 

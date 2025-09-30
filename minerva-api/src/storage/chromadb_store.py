@@ -21,23 +21,58 @@ def _sanitize_metadata(metadata: Dict[str, Any]) -> Dict[str, Any]:
     """
     Sanitize metadata to be compatible with ChromaDB.
     ChromaDB only supports str, int, float, bool, and None values.
-    Lists and other complex types are converted to strings.
+    Complex types are JSON-encoded with a __json__ prefix marker.
     """
+    import json
+
     sanitized = {}
     for key, value in metadata.items():
         if value is None or isinstance(value, (str, int, float, bool)):
             sanitized[key] = value
         elif isinstance(value, list):
-            # Convert list to comma-separated string
-            sanitized[key] = ", ".join(str(v) for v in value)
+            # Check if list contains complex types (dicts, lists, objects)
+            if value and any(isinstance(item, (dict, list)) or hasattr(item, '__dict__') for item in value):
+                # JSON-encode lists with complex types and mark with prefix
+                sanitized[key] = "__json__" + json.dumps(value)
+            else:
+                # Simple list - also JSON-encode but with different marker
+                sanitized[key] = "__list__" + json.dumps(value)
         elif isinstance(value, dict):
-            # Convert dict to JSON string
-            import json
-            sanitized[key] = json.dumps(value)
+            # Convert dict to JSON string with marker
+            sanitized[key] = "__json__" + json.dumps(value)
         else:
             # Convert other types to string
             sanitized[key] = str(value)
     return sanitized
+
+
+def _deserialize_metadata(metadata: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Deserialize metadata from ChromaDB format back to Python types.
+    Handles __json__ and __list__ prefixed values.
+    """
+    import json
+
+    deserialized = {}
+    for key, value in metadata.items():
+        if isinstance(value, str):
+            if value.startswith("__json__"):
+                # Decode JSON-encoded complex type
+                try:
+                    deserialized[key] = json.loads(value[8:])  # Skip "__json__" prefix
+                except:
+                    deserialized[key] = value
+            elif value.startswith("__list__"):
+                # Decode JSON-encoded list
+                try:
+                    deserialized[key] = json.loads(value[8:])  # Skip "__list__" prefix
+                except:
+                    deserialized[key] = value
+            else:
+                deserialized[key] = value
+        else:
+            deserialized[key] = value
+    return deserialized
 
 
 class ChromaDBStore(DataRepository):
@@ -83,8 +118,8 @@ class ChromaDBStore(DataRepository):
                 Settings(anonymized_telemetry=False)
             )
 
-        # Set embedding function
-        self.embedding_function = embedding_function or embedding_functions.DefaultEmbeddingFunction()
+        # Set embedding function (None means we provide our own embeddings)
+        self.embedding_function = embedding_function
 
         # Create or get collection
         try:
@@ -120,7 +155,9 @@ class ChromaDBStore(DataRepository):
         for doc in documents:
             ids.append(doc.id)
             contents.append(doc.content)
-            metadatas.append(_sanitize_metadata(doc.metadata))
+            # Call to_dict() to properly serialize Paper fields into metadata
+            doc_dict = doc.to_dict() if hasattr(doc, 'to_dict') else {"metadata": doc.metadata}
+            metadatas.append(_sanitize_metadata(doc_dict.get("metadata", doc.metadata)))
             if doc.embedding:
                 embeddings.append(doc.embedding)
 
@@ -195,10 +232,11 @@ class ChromaDBStore(DataRepository):
 
             if result["ids"] and len(result["ids"]) > 0:
                 logger.debug(f"Retrieved document {document_id}")
+                metadata = result["metadatas"][0] if result["metadatas"] else {}
                 return Document(
                     id=result["ids"][0],
                     content=result["documents"][0] if result["documents"] else "",
-                    metadata=result["metadatas"][0] if result["metadatas"] else {},
+                    metadata=_deserialize_metadata(metadata),
                     embedding=result["embeddings"][0] if result.get("embeddings") else None
                 )
             logger.debug(f"Document {document_id} not found")
@@ -218,10 +256,11 @@ class ChromaDBStore(DataRepository):
 
             documents = []
             for i in range(len(result["ids"])):
+                metadata = result["metadatas"][i] if result["metadatas"] else {}
                 documents.append(Document(
                     id=result["ids"][i],
                     content=result["documents"][i] if result["documents"] else "",
-                    metadata=result["metadatas"][i] if result["metadatas"] else {},
+                    metadata=_deserialize_metadata(metadata),
                     embedding=result["embeddings"][i] if result.get("embeddings") else None
                 ))
 
@@ -260,10 +299,11 @@ class ChromaDBStore(DataRepository):
 
             search_results = []
             for i in range(len(result["ids"][0])):
+                metadata = result["metadatas"][0][i] if result["metadatas"] else {}
                 doc = Document(
                     id=result["ids"][0][i],
                     content=result["documents"][0][i] if result["documents"] else "",
-                    metadata=result["metadatas"][0][i] if result["metadatas"] else {},
+                    metadata=_deserialize_metadata(metadata),
                     embedding=result["embeddings"][0][i] if result.get("embeddings") else None
                 )
                 distance = result["distances"][0][i]
@@ -299,10 +339,11 @@ class ChromaDBStore(DataRepository):
 
             documents = []
             for i in range(len(result["ids"])):
+                metadata = result["metadatas"][i] if result["metadatas"] else {}
                 documents.append(Document(
                     id=result["ids"][i],
                     content=result["documents"][i] if result["documents"] else "",
-                    metadata=result["metadatas"][i] if result["metadatas"] else {},
+                    metadata=_deserialize_metadata(metadata),
                     embedding=result["embeddings"][i] if result.get("embeddings") else None
                 ))
 
@@ -361,7 +402,9 @@ class ChromaDBStore(DataRepository):
         for doc in documents:
             ids.append(doc.id)
             contents.append(doc.content)
-            metadatas.append(_sanitize_metadata(doc.metadata))
+            # Call to_dict() to properly serialize Paper fields into metadata
+            doc_dict = doc.to_dict() if hasattr(doc, 'to_dict') else {"metadata": doc.metadata}
+            metadatas.append(_sanitize_metadata(doc_dict.get("metadata", doc.metadata)))
             if doc.embedding:
                 embeddings.append(doc.embedding)
 

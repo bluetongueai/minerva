@@ -45,6 +45,29 @@
 
       <!-- Main Content -->
       <main class="flex-1 flex overflow-hidden">
+        <!-- Document Sidebar -->
+        <div id="document-sidebar" class="w-64 border-r border-gray-200 bg-white flex flex-col">
+          <!-- Sidebar Header -->
+          <div class="px-4 py-3 border-b border-gray-200 flex items-center justify-between">
+            <h3 class="font-medium text-gray-900 text-sm">Documents</h3>
+            <sl-button id="refresh-docs-btn" variant="text" size="small" circle>
+              <sl-icon name="arrow-clockwise"></sl-icon>
+            </sl-button>
+          </div>
+
+          <!-- Document List -->
+          <div id="document-list" class="flex-1 overflow-y-auto">
+            <div class="text-center text-gray-400 text-xs py-8 px-4">
+              No documents yet
+            </div>
+          </div>
+
+          <!-- Toggle Button -->
+          <button id="toggle-sidebar" class="absolute left-64 top-1/2 transform -translate-y-1/2 bg-white border border-gray-200 rounded-r-md p-1 hover:bg-gray-50 transition-colors z-10">
+            <sl-icon name="chevron-left" class="text-gray-600"></sl-icon>
+          </button>
+        </div>
+
         <!-- Paper Viewer -->
         <div id="paper-viewer" class="flex-1 bg-gray-50 flex items-center justify-center overflow-auto">
           <div id="empty-state" class="text-center px-8 max-w-md">
@@ -56,8 +79,8 @@
             <h2 class="text-xl font-medium text-gray-900 mb-2">No paper selected</h2>
             <p class="text-gray-500 mb-6">Upload a PDF or search for a paper on arXiv to begin</p>
           </div>
-          <div id="pdf-container" class="hidden w-full h-full flex items-center justify-center p-8">
-            <canvas id="pdf-canvas" class="pdf-canvas max-w-full"></canvas>
+          <div id="pdf-container" class="hidden w-full h-full overflow-y-auto p-8 flex flex-col items-center">
+            <!-- PDF pages will be rendered here dynamically -->
           </div>
         </div>
 

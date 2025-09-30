@@ -83,6 +83,10 @@ def reconstruct_paper_from_document(doc: Document, pdf_extractor=None, fetcher=N
 
                 # Get authors - prefer stored metadata if non-empty, otherwise use PDF authors
                 stored_authors = metadata.get("authors", [])
+                # Handle case where authors is a string (from sanitized metadata)
+                if isinstance(stored_authors, str):
+                    # Split comma-separated string back into list
+                    stored_authors = [a.strip() for a in stored_authors.split(",")] if stored_authors else []
                 authors = stored_authors if stored_authors else pdf_authors
 
                 # Create Paper with extracted content but preserve original ID
@@ -242,11 +246,15 @@ async def reprocess_all_documents(batch_size: int = 10, dry_run: bool = False):
     fetch_time = time.time() - fetch_start
     logger.info(f"Retrieved {len(all_docs)} documents in {fetch_time:.3f}s")
 
+    # Filter out chunks - only process parent documents
+    parent_docs = [doc for doc in all_docs if doc.metadata.get("chunk_index") is None]
+    logger.info(f"Filtered to {len(parent_docs)} parent documents (excluded {len(all_docs) - len(parent_docs)} chunks)")
+
     # Reconstruct Paper objects (with re-extraction from PDF/ArXiv when possible)
-    logger.info("Reconstructing Paper objects from documents...")
+    logger.info("Reconstructing Paper objects from parent documents...")
     reconstruct_start = time.time()
     papers: List[Paper] = []
-    for doc in all_docs:
+    for doc in parent_docs:
         try:
             paper = reconstruct_paper_from_document(doc, pdf_extractor, arxiv_fetcher)
             papers.append(paper)

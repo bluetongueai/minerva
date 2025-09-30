@@ -168,12 +168,14 @@ def create_default_pipeline(
     if graph_store is not None:
         builder.add(GraphIngestStage(graph_store=graph_store))
 
-    # Add chunking and embedding before ingest
+    # Embed and store the parent document with all rich metadata (before chunking)
     from src.pipeline.stages import ChunkStage, EmbedStage
+    builder.add(EmbedStage(llm_client=llm_client, config=config.llm.embedding))
+    builder.add(IngestStage(data_repository=store))
+
+    # Chunk, embed, and store chunks for semantic search
     builder.add(ChunkStage(config=config.text_chunking))
     builder.add(EmbedStage(llm_client=llm_client, config=config.llm.embedding))
-
-    # Add vector store ingest stage (documents must be chunked and embedded before this stage)
     builder.add(IngestStage(data_repository=store))
 
     return builder.build()

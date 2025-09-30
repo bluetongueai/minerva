@@ -275,6 +275,12 @@ class HybridSearchConfig(BaseModel):
         le=100,
         description="Default number of results to return"
     )
+    overview_boost: float = Field(
+        default=2.5,
+        ge=1.0,
+        le=10.0,
+        description="Score multiplier for PaperOverview documents (default 2.5x)"
+    )
 
 
 class AppConfig(BaseModel):

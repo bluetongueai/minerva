@@ -47,9 +47,11 @@ class ConversationService:
         hybrid_config = config.hybrid_search
         self.hybrid_search = HybridSearchService(
             vector_store=store,
+            embedder=embedder,
             graph_store=graph_store if hybrid_config.enabled else None,
             default_n_results=hybrid_config.default_n_results,
-            fusion_method=hybrid_config.fusion_method
+            fusion_method=hybrid_config.fusion_method,
+            overview_boost=hybrid_config.overview_boost
         )
         logger.info(
             f"Initialized HybridSearchService for context retrieval "
@@ -59,7 +61,36 @@ class ConversationService:
         # Initialize tool registry if tools are enabled
         self.tool_registry = None
         if config.tools.enabled:
-            self.tool_registry = ToolRegistry(store, graph_store)
+            # Initialize PDF storage and pipeline for FetchPaperTool
+            from src.storage.pdf_storage import PDFStorage
+            from src.api.dependencies import create_default_pipeline
+            from src.storage.text_chunker import TextChunker
+            from src.storage.embedder import DocumentEmbedder
+
+            pdf_storage = PDFStorage(base_path=config.arxiv.pdf_dir)
+
+            # Create pipeline components
+            chunker = TextChunker(config.text_chunking)
+            embedder_for_pipeline = DocumentEmbedder(llm_client, config.llm.embedding)
+
+            # Create default pipeline for tool
+            pipeline = create_default_pipeline(
+                store=store,
+                chunker=chunker,
+                embedder=embedder_for_pipeline,
+                llm_client=llm_client,
+                config=config,
+                graph_store=graph_store
+            )
+
+            # Initialize tool registry with all dependencies
+            self.tool_registry = ToolRegistry(
+                repository=store,
+                graph_store=graph_store,
+                llm_client=llm_client,
+                pdf_storage=pdf_storage,
+                pipeline=pipeline
+            )
             logger.info(f"Tools enabled. Registered {len(self.tool_registry)} tools")
             if graph_store:
                 logger.info("Graph store available, graph tools are enabled")
@@ -132,6 +163,25 @@ class ConversationService:
                 source_text += f"Title: {source.metadata['title']}\n"
             if source.metadata.get("arxiv_id"):
                 source_text += f"ArXiv: {source.metadata['arxiv_id']}\n"
+
+            # Include references if available
+            if source.metadata.get("references"):
+                refs = source.metadata["references"]
+                if isinstance(refs, list) and len(refs) > 0:
+                    source_text += f"References ({len(refs)} total):\n"
+                    for ref in refs:
+                        if isinstance(ref, dict):
+                            ref_line = f"  - {ref.get('title', 'Untitled')}"
+                            if ref.get('authors'):
+                                authors = ref['authors']
+                                if isinstance(authors, list):
+                                    ref_line += f" by {', '.join(authors[:3])}"
+                                    if len(authors) > 3:
+                                        ref_line += " et al."
+                            if ref.get('year'):
+                                ref_line += f" ({ref['year']})"
+                            source_text += ref_line + "\n"
+
             source_text += f"Content: {source.content_snippet}\n---\n"
 
             # Check token budget

@@ -49,7 +49,7 @@ async def create_document(
 
         return document
     except Exception as e:
-        logger.error(f"Failed to create document: {e}", exc_info=True)
+        logger.error("Failed to create document", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=str(e)
@@ -134,16 +134,31 @@ async def list_documents(
     chunker: Annotated[TextChunker, Depends(get_text_chunker)],
     embedder: Annotated[DocumentEmbedder, Depends(get_document_embedder)],
     config: Annotated[AppConfig, Depends(get_app_config)],
-    limit: int = Query(default=10, ge=1, le=100),
+    limit: int = Query(default=10, ge=1, le=1000),
     offset: int = Query(default=0, ge=0)
 ):
-    """List documents with pagination."""
+    """
+    List parent documents with pagination.
+
+    Chunks are internal to the RAG pipeline and are never exposed via this API.
+    All filtering and deduplication is handled by the service layer.
+
+    Returns lightweight document responses with metadata and PDF URLs only.
+    """
     service = DocumentService(store, pdf_extractor, chunker, embedder, config, llm_client)
 
-    documents, total = await service.list_documents(limit, offset)
+    # Service already filters chunks and deduplicates
+    doc_responses, total = await service.list_documents(limit, offset)
+
+    # Add PDF URLs to metadata and clear content
+    for doc in doc_responses:
+        if doc.metadata and doc.metadata.get("pdf_path"):
+            doc.metadata["pdf_url"] = f"/api/documents/{doc.id}/pdf"
+        # Clear content for list endpoint - UI only needs metadata
+        doc.content = ""
 
     return DocumentListResponse(
-        documents=documents,
+        documents=doc_responses,
         total=total,
         offset=offset,
         limit=limit
@@ -236,7 +251,7 @@ async def search_documents(
             total_results=len(results)
         )
     except Exception as e:
-        logger.error(f"Hybrid search failed: {e}", exc_info=True)
+        logger.error("Hybrid search failed", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=str(e)
@@ -261,7 +276,7 @@ async def search_by_metadata(
             total_results=len(results)
         )
     except Exception as e:
-        logger.error(f"Metadata search failed: {e}", exc_info=True)
+        logger.error("Metadata search failed", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=str(e)
@@ -327,7 +342,8 @@ async def upload_pdf(
         )
 
         service = DocumentService(store, pdf_extractor, chunker, embedder, config, llm_client)
-        result = await service.create_document(doc_request, pipeline if pipeline_config else None)
+        # Always use pipeline for uploaded PDFs to ensure proper processing
+        result = await service.create_document(doc_request, pipeline)
 
         # Add PDF URL to response
         result.metadata["pdf_url"] = f"/api/documents/{result.id}/pdf"
@@ -375,11 +391,14 @@ async def fetch_arxiv_paper(
 
         # Process through pipeline if requested
         if process_paper and pipeline:
-            doc = await pipeline.process(doc)
-
-        # Store in vector database
-        if store:
-            await store.add_document(doc)
+            from src.types.pipeline.context import PipelineContext
+            context = PipelineContext()
+            context.metadata['llm_client'] = llm_client
+            processed_docs = await pipeline.execute([doc], context)
+            # Pipeline returns list of documents (parent + chunks), use first as main doc
+            if processed_docs:
+                doc = processed_docs[0]
+        # Note: Pipeline already stores documents via IngestStage, no need to store again
 
         # Add PDF URL if PDF was downloaded
         if doc.metadata.get("pdf_path"):
@@ -396,7 +415,7 @@ async def fetch_arxiv_paper(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to fetch ArXiv paper {arxiv_id}: {e}", exc_info=True)
+        logger.error(f"Failed to fetch ArXiv paper {arxiv_id}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=str(e)
@@ -447,23 +466,24 @@ async def search_arxiv_papers(
 
         # Process through pipeline if requested
         if process_papers and pipeline:
+            from src.types.pipeline.context import PipelineContext
+            context = PipelineContext()
+            context.metadata['llm_client'] = llm_client
+
             processed_docs = []
             for doc in docs:
                 try:
-                    processed_doc = await pipeline.process(doc)
-                    processed_docs.append(processed_doc)
+                    # Pipeline returns list of documents (parent + chunks)
+                    result_docs = await pipeline.execute([doc], context)
+                    if result_docs:
+                        processed_docs.append(result_docs[0])  # Keep parent doc for response
+                    else:
+                        processed_docs.append(doc)
                 except Exception as e:
                     logger.warning(f"Failed to process paper {doc.arxiv_id}: {e}")
                     processed_docs.append(doc)
             docs = processed_docs
-
-        # Store in vector database if requested
-        if process_papers and store:
-            for doc in docs:
-                try:
-                    await store.add_document(doc)
-                except Exception as e:
-                    logger.warning(f"Failed to store paper {doc.arxiv_id}: {e}")
+        # Note: Pipeline already stores documents via IngestStage, no manual storage needed
 
         # Convert to response format
         doc_responses = [
@@ -531,11 +551,19 @@ async def fetch_arxiv_batch(
 
         # Process through pipeline if requested
         if process_papers and pipeline:
+            from src.types.pipeline.context import PipelineContext
+            context = PipelineContext()
+            context.metadata['llm_client'] = llm_client
+
             processed_docs = []
             for doc in docs:
                 try:
-                    processed_doc = await pipeline.process(doc)
-                    processed_docs.append(processed_doc)
+                    # Pipeline returns list of documents (parent + chunks)
+                    result_docs = await pipeline.execute([doc], context)
+                    if result_docs:
+                        processed_docs.append(result_docs[0])  # Keep parent doc for response
+                    else:
+                        processed_docs.append(doc)
                     success_ids.append(doc.arxiv_id)
                 except Exception as e:
                     logger.warning(f"Failed to process paper {doc.arxiv_id}: {e}")
@@ -544,14 +572,7 @@ async def fetch_arxiv_batch(
         else:
             success_ids = [doc.arxiv_id for doc in docs]
             processed_docs = docs
-
-        # Store in vector database
-        if store and processed_docs:
-            for doc in processed_docs:
-                try:
-                    await store.add_document(doc)
-                except Exception as e:
-                    logger.warning(f"Failed to store paper {doc.arxiv_id}: {e}")
+        # Note: Pipeline already stores documents via IngestStage, no manual storage needed
 
         return BatchDocumentResponse(
             success_count=len(success_ids),

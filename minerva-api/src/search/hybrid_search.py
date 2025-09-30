@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from src.storage.chromadb_store import ChromaDBStore
 from src.storage.arangodb_store import ArangoDBGraphStore
+from src.storage.embedder import DocumentEmbedder
 from src.types.document import Document
 from src.logger import get_logger
 
@@ -190,29 +191,35 @@ class HybridSearchService:
     def __init__(
         self,
         vector_store: ChromaDBStore,
+        embedder: DocumentEmbedder,
         graph_store: Optional[ArangoDBGraphStore] = None,
         default_n_results: int = 10,
-        fusion_method: str = "rrf"  # "rrf" or "weighted"
+        fusion_method: str = "rrf",  # "rrf" or "weighted"
+        overview_boost: float = 2.5  # Boost factor for PaperOverview documents
     ):
         """
         Initialize hybrid search service.
 
         Args:
             vector_store: ChromaDB vector store
+            embedder: Document embedder for query embedding
             graph_store: ArangoDB graph store (optional)
             default_n_results: Default number of results to return
             fusion_method: Result fusion method ("rrf" or "weighted")
+            overview_boost: Score multiplier for PaperOverview documents (default 2.5x)
         """
         self.vector_store = vector_store
+        self.embedder = embedder
         self.graph_store = graph_store
         self.default_n_results = default_n_results
         self.fusion_method = fusion_method
+        self.overview_boost = overview_boost
         self.classifier = QueryClassifier()
         self.fusion = ResultFusion()
 
         logger.info(
             f"Initialized HybridSearchService with fusion_method={fusion_method}, "
-            f"graph_enabled={graph_store is not None}"
+            f"graph_enabled={graph_store is not None}, overview_boost={overview_boost}x"
         )
 
     async def search(
@@ -244,21 +251,75 @@ class HybridSearchService:
         if query_type is None:
             query_type = self.classifier.classify(query)
 
-        logger.info(f"Hybrid search: query_type={query_type}, n_results={n_results}")
+        logger.info(f"Hybrid search: query_type={query_type}, n_results={n_results}, metadata_filter={metadata_filter}")
+
+        # If metadata filter is provided, always use vector or hybrid search
+        # Graph-only search doesn't support metadata filtering
+        if metadata_filter:
+            if query_type in (QueryType.HYBRID, QueryType.CONCEPTUAL) and self.graph_store:
+                logger.debug("Metadata filter provided, using hybrid search with filter")
+                results = await self._hybrid_search(
+                    query, n_results, metadata_filter, vector_weight, graph_weight
+                )
+            else:
+                logger.debug("Metadata filter provided, using vector-only search with filter")
+                results = await self._vector_only_search(query, n_results, metadata_filter)
+
+            # Apply overview boost and re-sort
+            results = self._apply_overview_boost(results)
+            return results
 
         # Route to appropriate retrieval strategy
         if query_type == QueryType.SEMANTIC:
-            return await self._vector_only_search(query, n_results, metadata_filter)
+            results = await self._vector_only_search(query, n_results, metadata_filter)
         elif query_type == QueryType.RELATIONAL and self.graph_store:
-            return await self._graph_only_search(query, n_results)
+            results = await self._graph_only_search(query, n_results)
         elif query_type in (QueryType.HYBRID, QueryType.CONCEPTUAL) and self.graph_store:
-            return await self._hybrid_search(
+            results = await self._hybrid_search(
                 query, n_results, metadata_filter, vector_weight, graph_weight
             )
         else:
             # Fallback to vector search if graph unavailable
             logger.debug("Graph store unavailable, falling back to vector-only search")
-            return await self._vector_only_search(query, n_results, metadata_filter)
+            results = await self._vector_only_search(query, n_results, metadata_filter)
+
+        # Apply overview boost and re-sort
+        results = self._apply_overview_boost(results)
+        return results
+
+    def _apply_overview_boost(self, results: List[HybridSearchResult]) -> List[HybridSearchResult]:
+        """
+        Apply score boost to PaperOverview documents and re-sort.
+
+        PaperOverview documents contain rich LLM-generated analysis and should
+        be prioritized in search results.
+
+        Args:
+            results: List of search results
+
+        Returns:
+            Boosted and re-sorted results
+        """
+        boosted_count = 0
+        for result in results:
+            doc_type = result.document.metadata.get("document_type")
+            if doc_type == "overview":
+                original_score = result.score
+                result.score *= self.overview_boost
+                result.metadata["boosted"] = True
+                result.metadata["original_score"] = original_score
+                boosted_count += 1
+                logger.debug(
+                    f"Boosted overview document {result.document.id}: "
+                    f"{original_score:.4f} → {result.score:.4f} ({self.overview_boost}x)"
+                )
+
+        if boosted_count > 0:
+            logger.info(f"Applied {self.overview_boost}x boost to {boosted_count} overview documents")
+            # Re-sort after boosting
+            results.sort(key=lambda x: x.score, reverse=True)
+
+        return results
 
     async def _vector_only_search(
         self,
@@ -269,8 +330,18 @@ class HybridSearchService:
         """Execute vector similarity search only."""
         logger.debug(f"Executing vector-only search for: {query[:100]}")
 
+        # Generate embedding for query
+        from src.types.document import Document
+        query_doc = Document(id="query", content=query, metadata={})
+        embedded_docs = await self.embedder.embed_documents([query_doc])
+        query_embedding = embedded_docs[0].embedding if embedded_docs and embedded_docs[0].embedding else None
+
+        if not query_embedding:
+            logger.error("Failed to generate query embedding")
+            return []
+
         search_results = self.vector_store.search(
-            query_text=query,
+            query_embedding=query_embedding,
             n_results=n_results,
             where=metadata_filter
         )
@@ -389,8 +460,17 @@ class HybridSearchService:
         metadata_filter: Optional[Dict[str, Any]]
     ) -> List[Tuple[str, Document, float, int]]:
         """Execute vector search and return ranked results."""
+        # Generate embedding for query
+        query_doc = Document(id="query", content=query, metadata={})
+        embedded_docs = await self.embedder.embed_documents([query_doc])
+        query_embedding = embedded_docs[0].embedding if embedded_docs and embedded_docs[0].embedding else None
+
+        if not query_embedding:
+            logger.error("Failed to generate query embedding for hybrid search")
+            return []
+
         search_results = self.vector_store.search(
-            query_text=query,
+            query_embedding=query_embedding,
             n_results=n_results,
             where=metadata_filter
         )
