@@ -12,11 +12,6 @@ services:
       - arangodb_apps:/var/lib/arangodb3-apps
     networks:
       - minerva-network
-    healthcheck:
-      test: ["CMD", "wget", "--spider", "-q", "http://localhost:8529/_api/version"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
 
   searxng:
     image: docker.io/searxng/searxng:latest
@@ -57,7 +52,7 @@ services:
       - minerva-network
     depends_on:
       arangodb:
-        condition: service_healthy
+        condition: service_started
       searxng:
         condition: service_started
     restart: unless-stopped
