@@ -8,19 +8,26 @@ This file provides guidance to Claude Code (claude.ai/code) when working with th
 
 ### Running Commands
 ```bash
+# Docker deployment (recommended)
+docker-compose up -d                        # Start all services
+docker-compose logs -f                      # View logs
+docker-compose down                         # Stop services
+
+# Local development
+uv run api                                  # Run API server (localhost:8000)
+cd minerva-ui && npm run dev                # Run UI dev server (localhost:5173)
+
 # Run bins (executables in bin/ directory)
 uv run bin/reprocess-all                    # Correct way
 # NOT: uv run python bin/reprocess-all     # Wrong!
-
-# Run API server
-uv run api
 ```
 
 ### Configuration
-- **Env var prefix**: `ARXIV_RAG_` with double underscores `__` for nesting
+- **Env var prefix**: `MINERVA_` with double underscores `__` for nesting
 - **ChromaDB collection name**: `arxiv_papers` (NOT "documents")
 - **Config location**: `./config.json` (optional) or environment variables
 - **Tools enabled by default**: `config.tools.enabled = True` (max_iterations: 10)
+- **Docker services**: ArangoDB (graph), SearXNG (search), API, UI (nginx)
 
 ### API Routes
 All routes are defined in `src/api/routes/` and registered in `src/api/routes/__init__.py`:
@@ -40,15 +47,17 @@ Root endpoint `/` returns API info with links to docs.
 ### Common Mistakes to Avoid
 1. ❌ Running bins with `python`: Use `uv run bin/script-name`
 2. ❌ Looking for collection "documents": It's `arxiv_papers`
-3. ❌ Using wrong env prefix: Must be `ARXIV_RAG_`
+3. ❌ Using wrong env prefix: Must be `MINERVA_`
 4. ❌ Expecting server-side chat history: It's stateless
 5. ❌ Assuming tools are disabled: They're enabled by default
+6. ❌ Thinking frontend is vanilla JS: It's Alpine.js with reactive state
+7. ❌ Manually manipulating DOM: Use Alpine directives instead
 
 ---
 
 ## Project Overview
 
-**Minerva** is a full-stack research intelligence system for exploring and understanding academic papers. It combines a FastAPI-based RAG (Retrieval-Augmented Generation) backend with a minimal vanilla TypeScript frontend to provide semantic search, conversational AI, and knowledge graph capabilities for academic research.
+**Minerva** is a full-stack research intelligence system for exploring and understanding academic papers. It combines a FastAPI-based RAG (Retrieval-Augmented Generation) backend with a lightweight Alpine.js + TypeScript frontend to provide semantic search, conversational AI, and knowledge graph capabilities for academic research.
 
 The system integrates multiple AI technologies:
 - **Vector Search** (ChromaDB) for semantic similarity
@@ -78,20 +87,53 @@ minerva/
 │   │   ├── chroma/      # ChromaDB persistence
 │   │   └── processed/   # Cached processed documents
 │   ├── CLAUDE.md        # Backend documentation (this file references)
+│   ├── Dockerfile       # Docker image for API service
 │   └── pyproject.toml   # Python dependencies (UV managed)
 │
-└── minerva-ui/          # TypeScript Vite frontend
-    ├── src/
-    │   ├── main.ts      # Single-file application logic
-    │   └── style.css    # Global styles + Tailwind
-    ├── index.html       # HTML shell with 3-column layout
-    ├── CLAUDE.md        # Frontend documentation
-    └── package.json     # Node dependencies
+├── minerva-ui/          # Alpine.js + TypeScript Vite frontend
+│   ├── src/
+│   │   ├── main.ts      # Alpine.js component initialization
+│   │   ├── api.ts       # API client functions
+│   │   ├── types.ts     # TypeScript type definitions
+│   │   ├── config.ts    # Configuration and library setup
+│   │   ├── pdf.ts       # PDF rendering logic
+│   │   ├── chat.ts      # Chat utilities
+│   │   ├── documents.ts # Document utilities
+│   │   ├── state.ts     # State utilities
+│   │   ├── ui.ts        # UI utilities
+│   │   └── style.css    # Global styles + Tailwind
+│   ├── index.html       # HTML shell with Alpine.js directives
+│   ├── CLAUDE.md        # Frontend documentation
+│   ├── Dockerfile       # Docker image for UI service (nginx)
+│   └── package.json     # Node dependencies
+│
+├── docker-compose.yml   # Orchestration for all services
+├── nginx.conf           # Nginx configuration for UI service
+└── CLAUDE.md            # Root project documentation (this file)
 ```
 
 ## Quick Start
 
-### Backend (API)
+### Docker Deployment (Recommended for Production)
+```bash
+# Start all services (ArangoDB, SearXNG, API, UI)
+docker-compose up -d
+
+# View logs
+docker-compose logs -f
+
+# Stop all services
+docker-compose down
+
+# Access UI: http://localhost
+# Access API: http://localhost:8000
+# Access ArangoDB: http://localhost:8529
+# Access SearXNG: http://localhost:8080
+```
+
+### Local Development
+
+#### Backend (API)
 ```bash
 cd minerva-api
 
@@ -115,7 +157,7 @@ uv run ruff check --fix .   # Lint
 uv run mypy .               # Type check
 ```
 
-### Frontend (UI)
+#### Frontend (UI)
 ```bash
 cd minerva-ui
 
@@ -188,13 +230,14 @@ UI Rendering (TypeScript)
 
 ### Frontend Architecture
 
-- **Single-file SPA**: All logic in `src/main.ts` (~456 lines)
-- **No framework**: Vanilla TypeScript with DOM APIs
+- **Alpine.js SPA**: Reactive framework with single component architecture
+- **Modular TypeScript**: Code split across focused modules (api, types, config, pdf, chat, etc.)
 - **Web components**: Shoelace for UI elements
 - **Styling**: Tailwind CSS + custom styles
 - **PDF rendering**: PDF.js for in-browser viewing
-- **State management**: Global state object (stateless chat)
+- **State management**: Alpine.js reactive data (stateless chat)
 - **API proxy**: Vite dev server proxies `/api` → `http://localhost:8000`
+- **Production deployment**: Nginx serving static build with reverse proxy to API
 
 ## Core Concepts
 
@@ -314,7 +357,7 @@ Both backend and frontend use environment-based configuration:
 ### Backend (`minerva-api/src/config.py`)
 
 Configuration loads from (in precedence order):
-1. Environment variables with prefix `ARXIV_RAG_` (highest)
+1. Environment variables with prefix `MINERVA_` (highest)
 2. JSON config file at `./config.json` (if exists)
 3. Default values from Pydantic models (lowest)
 
@@ -335,25 +378,25 @@ Configuration loads from (in precedence order):
 - `searx`: SearxConfig - Web search integration
 - `hybrid_search`: HybridSearchConfig - Fusion method, weights, overview_boost
 
-**Environment Variables** (use prefix ARXIV_RAG_):
+**Environment Variables** (use prefix MINERVA_):
 ```bash
 # LLM Providers (supports 15+ providers)
-ARXIV_RAG_LLM__CLIENT__API_KEY=sk-...
-ARXIV_RAG_LLM__CLIENT__PROVIDER=openai  # or anthropic, ollama, etc.
+MINERVA_LLM__CLIENT__API_KEY=sk-...
+MINERVA_LLM__CLIENT__PROVIDER=openai  # or anthropic, ollama, etc.
 
 # Database
-ARXIV_RAG_VECTOR_STORE__PERSIST_DIRECTORY=./data/chroma
-ARXIV_RAG_VECTOR_STORE__COLLECTION_NAME=arxiv_papers
-ARXIV_RAG_GRAPH_STORE__HOST=localhost
-ARXIV_RAG_GRAPH_STORE__PORT=8529
-ARXIV_RAG_GRAPH_STORE__PASSWORD=changeme
+MINERVA_VECTOR_STORE__PERSIST_DIRECTORY=./data/chroma
+MINERVA_VECTOR_STORE__COLLECTION_NAME=arxiv_papers
+MINERVA_GRAPH_STORE__HOST=localhost
+MINERVA_GRAPH_STORE__PORT=8529
+MINERVA_GRAPH_STORE__PASSWORD=changeme
 
 # API
-ARXIV_RAG_API__HOST=0.0.0.0
-ARXIV_RAG_API__PORT=8000
+MINERVA_API__HOST=0.0.0.0
+MINERVA_API__PORT=8000
 ```
 
-**Important**: The environment variable prefix is `ARXIV_RAG_` with double underscores `__` for nested config paths.
+**Important**: The environment variable prefix is `MINERVA_` with double underscores `__` for nested config paths.
 
 ### Frontend (`minerva-ui/`)
 
@@ -405,11 +448,12 @@ Configuration via Vite and environment:
 
 ### Frontend
 
-1. **Global State**: Single `state` object for application state
-2. **Element Caching**: DOM elements queried once at initialization
-3. **Functional Style**: Pure functions for rendering and updates
-4. **Progressive Enhancement**: Graceful fallbacks for missing data
-5. **Event-Driven**: User interactions trigger state changes
+1. **Alpine.js Component**: Single reactive component (`minervaApp`) manages entire application
+2. **Declarative UI**: HTML templates use Alpine directives (`x-model`, `x-show`, `@click`, etc.)
+3. **Reactive State**: Data changes automatically trigger DOM updates
+4. **Modular Code**: Functionality split across focused modules (api, types, config, pdf, etc.)
+5. **Progressive Enhancement**: Graceful fallbacks for missing data
+6. **Event-Driven**: User interactions trigger component methods via Alpine directives
 
 ## Module Documentation
 
@@ -450,12 +494,13 @@ Each major module has detailed documentation in its own `CLAUDE.md`:
 
 ### Frontend
 
-1. **No Framework**: Pure TypeScript, don't add React/Vue/etc.
-2. **Single File**: Keep logic in `main.ts` unless truly necessary to split
-3. **Client History**: Chat conversation managed in browser, not server
-4. **Proxy Required**: API calls only work through Vite dev proxy
-5. **PDF.js Worker**: Must be copied to dist during build
-6. **Strict TypeScript**: All type errors must be resolved
+1. **Alpine.js Framework**: Lightweight reactive framework for state and UI management
+2. **Modular Structure**: Code organized across focused modules (api, types, config, pdf, chat, etc.)
+3. **Single Component**: One `minervaApp` Alpine component manages entire application
+4. **Client History**: Chat conversation managed in browser, not server
+5. **Proxy Required**: API calls only work through Vite dev proxy in development
+6. **PDF.js Worker**: Must be copied to dist during build via `vite-plugin-static-copy`
+7. **Strict TypeScript**: All type errors must be resolved
 
 ## Development Workflow
 
@@ -470,13 +515,13 @@ Each major module has detailed documentation in its own `CLAUDE.md`:
 
 ### Adding a Frontend Feature
 
-1. Update `AppState` interface if new state needed
-2. Add UI elements to `index.html`
-3. Add element references to `elements` object
-4. Write function in `main.ts`
-5. Add event listeners
-6. Update styles in `style.css` if needed
-7. Test with `npm run dev`
+1. Update type definitions in `src/types.ts` if needed
+2. Add API functions in `src/api.ts` if backend integration required
+3. Add reactive data properties to Alpine component in `src/main.ts`
+4. Write component method(s) in `src/main.ts`
+5. Add UI elements to `index.html` with Alpine.js directives (`x-model`, `@click`, etc.)
+6. Update styles in `src/style.css` if needed
+7. Test with `npm run dev` - verify Alpine reactivity works correctly
 
 ### Adding a Pipeline Stage
 
@@ -523,10 +568,12 @@ uv run pytest path/to/test_file.py::test_function
 ### Frontend Testing
 
 Currently manual testing via browser:
-- Check browser console for errors
+- Check browser console for errors and Alpine warnings
+- Use Alpine DevTools browser extension to inspect component state
 - Verify API calls in Network tab
 - Test PDF rendering with various files
 - Test chat with multi-turn conversations
+- Verify Alpine reactivity (state changes update UI automatically)
 
 ## Common Issues & Solutions
 
@@ -547,16 +594,22 @@ Currently manual testing via browser:
 ### Frontend
 
 **Issue**: PDF not rendering
-- **Solution**: Check worker path in `main.ts:16-19`
+- **Solution**: Check worker path in `src/config.ts` and verify `vite-plugin-static-copy` configuration
 
 **Issue**: API calls fail
-- **Solution**: Ensure backend running on port 8000
+- **Solution**: Ensure backend running on port 8000, check Vite proxy in `vite.config.ts`
 
 **Issue**: Icons not showing
-- **Solution**: Check Shoelace CDN path
+- **Solution**: Check Shoelace CDN path in `src/config.ts`
 
 **Issue**: Chat not working
-- **Solution**: Verify document loaded and has `documentId`
+- **Solution**: Verify `chatEnabled` is `true` and document loaded, check `isThinking` state
+
+**Issue**: Alpine reactivity not working
+- **Solution**: Verify property exists in component data, check for typos in Alpine directives, ensure `x-data="minervaApp()"` on root element
+
+**Issue**: State changes not updating UI
+- **Solution**: Use Alpine DevTools to inspect component state, verify directives are correct, check browser console for Alpine warnings
 
 ## Performance Considerations
 
@@ -570,8 +623,10 @@ Currently manual testing via browser:
 
 ### Frontend
 
+- **Alpine.js Reactivity**: Lightweight - no virtual DOM overhead
+- **Pre-rendered Content**: Assistant messages rendered once and cached
 - **PDF Rendering**: Blocks UI, consider web workers for large PDFs
-- **State Updates**: Minimize DOM manipulation, batch updates
+- **State Updates**: Alpine handles efficiently - changes automatically update only affected DOM elements
 - **API Calls**: Avoid redundant calls, cache responses locally
 
 ## Security Considerations
@@ -593,7 +648,51 @@ Currently manual testing via browser:
 
 ## Deployment Considerations
 
-### Backend
+### Docker Deployment (Recommended)
+
+The project includes a complete Docker Compose setup for production deployment:
+
+**Services**:
+- **minerva-api**: FastAPI backend (Python 3.13)
+- **minerva-ui**: Nginx serving static frontend with API reverse proxy
+- **arangodb**: Graph database for knowledge graph features
+- **searxng**: Web search integration for agent tools
+
+**Docker Compose Commands**:
+```bash
+# Start all services
+docker-compose up -d
+
+# View logs
+docker-compose logs -f minerva-api
+
+# Rebuild after code changes
+docker-compose up -d --build
+
+# Stop all services
+docker-compose down
+
+# Stop and remove volumes (⚠️ deletes data)
+docker-compose down -v
+```
+
+**Environment Configuration**:
+- LLM API keys: Add to `docker-compose.yml` under `minerva-api.environment`
+- ArangoDB password: Change `ARANGO_ROOT_PASSWORD` in `docker-compose.yml`
+- Port mappings: Modify `ports` section for each service
+
+**Persistent Data**:
+- ArangoDB data: `arangodb_data` volume
+- ChromaDB data: `./minerva-api/data` bind mount
+- SearXNG cache: `searxng_data` volume
+
+**Health Checks**:
+- ArangoDB: Checks `/_api/version` endpoint
+- API startup: Waits for ArangoDB to be healthy
+
+### Local Development Deployment
+
+#### Backend
 
 ```bash
 # Production server
@@ -607,9 +706,10 @@ uv run api
 - Python 3.13
 - ChromaDB persistence directory
 - ArangoDB instance (optional, for graph features)
+- SearXNG instance (optional, for web search tools)
 - LLM API keys
 
-### Frontend
+#### Frontend
 
 ```bash
 # Build production bundle
@@ -620,9 +720,9 @@ npm run build
 ```
 
 **Configuration**:
-- Set `API_BASE_URL` for production API endpoint
 - Configure reverse proxy to route `/api` to backend
 - Copy `dist/` contents to web server
+- Use provided `nginx.conf` as reference for routing
 
 ## Monitoring & Observability
 
@@ -652,9 +752,10 @@ npm run build
 2. **Frontend**:
    - Mobile responsive design
    - Document search/filter in sidebar
-   - Citation highlighting in PDF
+   - Citation highlighting in PDF with PixiJS annotation layer
    - Dark mode toggle
-   - Keyboard shortcuts
+   - Additional keyboard shortcuts
+   - Chat message editing and conversation branching
 
 3. **System**:
    - User authentication and profiles
@@ -662,6 +763,9 @@ npm run build
    - Export functionality (citations, notes)
    - Multi-language support
    - Real-time collaboration features
+   - Kubernetes deployment manifests
+   - SSL/TLS certificate automation (Let's Encrypt)
+   - Horizontal scaling for API service
 
 ## Getting Help
 
@@ -694,3 +798,9 @@ Minerva is designed with these principles:
 ---
 
 **Remember**: This is the root documentation. Always refer to module-specific `CLAUDE.md` files for detailed implementation guidance. The system is designed to be modular and extensible - understand the patterns before making changes.
+
+**Key Architecture Notes**:
+- Backend: FastAPI with async/await, modular pipeline system, multi-provider LLM support
+- Frontend: Alpine.js with reactive state, modular TypeScript, declarative UI
+- Deployment: Docker Compose for production, local development with hot reload
+- Storage: ChromaDB (vector), ArangoDB (graph), filesystem (PDFs)

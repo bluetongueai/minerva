@@ -84,37 +84,43 @@ Pydantic models for request/response validation:
 Dependency injection for FastAPI:
 
 **Core Dependencies:**
+- `get_app_config()` - Application configuration (cached)
 - `get_chromadb_store()` - ChromaDB vector store (singleton)
+- `get_arangodb_store()` - ArangoDB graph store (singleton, optional based on config)
 - `get_llm_client()` - LLM client factory (singleton)
 - `get_pdf_extractor()` - PDF extraction service
 - `get_text_chunker()` - Text chunking with config
 - `get_document_embedder()` - Document embedding service
-- `get_default_pipeline()` - Default processing pipeline
 
-**Security & Rate Limiting:**
-- `verify_api_key()` - API key authentication
-- `check_rate_limit()` - Request rate limiting (per minute)
-- `RateLimiter` - In-memory rate limit implementation
+**Note:** There is no `get_default_pipeline()` dependency. Pipelines are created inline in route handlers using `create_default_pipeline()` from `src.pipeline.default`.
 
 **Request Context:**
 - `RequestContext` - Request tracking and metadata
-- `get_request_context()` - Extract request context
+- `get_request_context()` - Extract request context with tracking ID
+
+**Removed Features:**
+- API key authentication (`verify_api_key()`) - Not currently implemented
+- Rate limiting (`check_rate_limit()`, `RateLimiter`) - Not currently implemented
 
 #### 5. Services (`services.py`)
 Business logic layer with two main services:
 
 **DocumentService**
-- Document CRUD operations
-- Pipeline integration for processing
-- Batch document handling
-- Automatic chunking and embedding
-- **Important**: Treats all documents uniformly - Paper, PaperOverview, and Document are all stored as Document instances in ChromaDB
-- Paper-specific fields (arxiv_id, authors, categories) are stored in metadata, not as separate types
+- Document CRUD operations with full lifecycle management
+- Pipeline integration for processing (requires pipeline parameter)
+- Batch document handling (not currently used in routes)
+- **Important**: Creates Paper objects (not plain Documents) for processing compatibility with extraction stages
+- Paper-specific fields (arxiv_id, authors, categories) are stored in metadata after chunking
+- Supports graph store injection for entity extraction and graph ingestion
+- `list_documents()` filters chunks and deduplicates by arxiv_id/filename
 
 **SearchService**
-- Vector similarity search via ChromaDB
-- Metadata-based filtering
-- Result ranking and scoring
+- **Hybrid search** combining vector and graph retrieval via `HybridSearchService`
+- Automatic query classification (semantic vs. relational vs. hybrid)
+- Query expansion support using LLM (configurable)
+- Result fusion using RRF (Reciprocal Rank Fusion) or weighted scoring
+- Metadata-based filtering for precise document retrieval
+- Returns enriched search results with source attribution (vector/graph/both)
 
 **Note:** `ConversationService` is in `src.chat.service`, not in the API services module.
 
@@ -130,10 +136,13 @@ async def endpoint(
 ```
 
 ### 2. Singleton Services
-Critical services use `@lru_cache()` for singleton behavior:
-- ChromaDB store
-- LLM client
-- Rate limiter
+Critical services use module-level variables with initialization checks for singleton behavior:
+- ChromaDB store (`_chromadb_store_instance`)
+- ArangoDB graph store (`_arangodb_store_instance`)
+- LLM client (`_llm_client_instance`)
+- App config uses `@lru_cache()` decorator
+
+Note: Rate limiter is not currently implemented.
 
 ### 3. Request/Response Models
 All endpoints use Pydantic models for validation:
@@ -142,17 +151,20 @@ All endpoints use Pydantic models for validation:
 - Clear API documentation
 
 ### 4. Middleware Stack
-Layered middleware for cross-cutting concerns:
-1. Request ID injection
-2. Request/response logging
-3. GZIP compression
-4. CORS handling
+Layered middleware for cross-cutting concerns (order matters):
+1. CORS middleware (first - handles preflight requests)
+2. GZIP compression middleware (1KB minimum)
+3. Request ID injection middleware (generates or accepts X-Request-ID)
+4. Request/response logging middleware (debug level)
+5. Global exception handler (converts all exceptions to structured ErrorResponse)
 
 ### 5. Service Layer Pattern
 Business logic isolated in service classes:
 - Testable business logic
 - Separation of concerns
 - Reusable across endpoints
+- Services are instantiated per-request (not singletons)
+- Dependencies are singletons (stores, clients)
 
 ## Configuration
 
@@ -171,18 +183,16 @@ api:
 ## Security Features
 
 ### Authentication
-- Optional API key authentication via `X-API-Key` header
-- Applied to write operations (create, update, delete)
+- **Not currently implemented** - API key authentication planned but not active
 
 ### Rate Limiting
-- Per-client rate limiting (60 requests/minute default)
-- Client identification via API key or IP address
-- In-memory sliding window implementation
+- **Not currently implemented** - Rate limiting planned but not active
 
 ### CORS
-- Configurable allowed origins
-- Credentials support
+- Configurable allowed origins via `config.api.cors_origins`
+- Credentials support enabled
 - All methods and headers allowed by default
+- X-Request-ID exposed in response headers
 
 ## Error Handling
 
@@ -197,13 +207,13 @@ Catches all unhandled exceptions and returns structured responses:
 ```
 
 ### HTTP Status Codes
-- 200: Success
-- 201: Created
-- 400: Bad Request
-- 401: Unauthorized (invalid API key)
-- 404: Not Found
-- 429: Too Many Requests (rate limit)
-- 500: Internal Server Error
+- 200: Success (GET, POST search/chat operations)
+- 201: Created (not currently used, most POSTs return 200)
+- 400: Bad Request (validation errors)
+- 404: Not Found (document/resource not found)
+- 500: Internal Server Error (unhandled exceptions)
+
+**Note:** 401 (Unauthorized) and 429 (Too Many Requests) not currently used as auth and rate limiting are not implemented.
 
 ## Document Type Hierarchy
 
@@ -215,33 +225,42 @@ Document (base type)
   └── PaperOverview (extends Document with structured analysis)
 ```
 
-**Critical Design Decision**: All document types are stored uniformly in ChromaDB as `Document` instances. The API layer does NOT differentiate between Paper, PaperOverview, and plain Documents:
+**Critical Design Decision**: The DocumentService creates Paper objects (not plain Documents) for pipeline compatibility, but all documents are stored uniformly in ChromaDB:
 
-- **Storage**: All types share the same ChromaDB collection
-- **Metadata**: Type-specific fields (e.g., arxiv_id, authors) are stored in the metadata dictionary
-- **Retrieval**: Search and retrieval operations work across all document types
-- **Processing**: Pipeline stages may transform Document → Paper → PaperOverview, but storage remains uniform
+- **Creation**: `create_document()` creates Paper objects because extraction stages (references, code, datasets) expect Paper type
+- **Storage**: After pipeline processing (chunking), all documents become Document instances in ChromaDB
+- **Metadata**: Type-specific fields (e.g., arxiv_id, authors, categories) are stored in the metadata dictionary
+- **Retrieval**: Search and retrieval operations work uniformly across all document types
+- **Processing**: Pipeline stages may transform Paper → chunks → Document instances with paper metadata
 
 This design allows:
 - Seamless querying across all document sources (arxiv, uploads, etc.)
-- No special-casing in API endpoints for different document types
+- Pipeline stages work with strongly-typed Paper objects
+- Storage layer treats everything uniformly as Document
 - ArXiv papers are just "documents with arxiv metadata"
 - Future document sources integrate without API changes
 
 ## Pipeline Integration
 
-Documents can be processed through the pipeline system:
+Documents are processed through the default pipeline created by `create_default_pipeline()`:
 
-1. **Fetch ArXiv Stage** - Download papers from ArXiv (external source)
-2. **Reference Extraction** - Extract bibliographic citations (Paper only)
-3. **Code Extraction** - Find GitHub/code repository links (Paper only)
-4. **Dataset Extraction** - Identify dataset references (Paper only)
-5. **Analyze Stage** - Generate structured PaperOverview using LLM analysis (Paper → PaperOverview)
-6. **Chunk Stage** - Split documents into semantic chunks (all documents)
-7. **Embed Stage** - Generate vector embeddings (all documents)
-8. **Ingest Stage** - Persist documents to ChromaDB (assumes documents are already chunked and embedded)
+**Default Pipeline Stages (in order):**
+1. **Reference Extraction** - Extract bibliographic citations (Paper only)
+2. **Code Extraction** - Find GitHub/code repository links (Paper only)
+3. **Dataset Extraction** - Identify dataset references (Paper only)
+4. **Analyze Stage** - Generate structured PaperOverview using LLM analysis (Paper → PaperOverview)
+5. **Chunk Stage** - Split documents into semantic chunks (all documents)
+6. **Embed Stage** - Generate vector embeddings (all documents)
+7. **Ingest Stage** - Persist documents to ChromaDB (stores both parent and chunks)
+8. **Entity Extraction Stage** - Extract authors, concepts, organizations (if graph_store available)
+9. **Graph Ingest Stage** - Build citation network in ArangoDB (if graph_store available)
 
-Controlled via `PipelineConfig` in requests. Pipeline stages handle type checking internally.
+**Important Notes:**
+- `PipelineConfig` in API models is defined but **not currently used** in route handlers
+- All document creation uses the default pipeline via `create_default_pipeline(llm_client, store)`
+- Pipeline requires LLM client and ChromaDB store to be passed in
+- Graph store is injected via pipeline context metadata
+- ArXiv fetching is handled separately via `ArxivFetcher`, not a pipeline stage
 
 ## Conversation/Chat System
 
@@ -264,29 +283,44 @@ The chat endpoints implement stateless RAG (Retrieval-Augmented Generation). Eac
 ## Batch Processing
 
 The API supports batch operations for efficiency:
-- Parallel document processing
-- Configurable parallelism
+- `POST /api/documents/batch` - Batch document creation with `BatchDocumentCreateRequest`
+- `POST /api/documents/arxiv/batch` - Batch ArXiv paper fetching
+- Parallel document processing via `asyncio.gather()` when `parallel_processing=True`
 - Individual error handling (partial success)
-- Detailed failure reporting
+- Detailed failure reporting with `BatchDocumentResponse`
+- Sequential fallback when `parallel_processing=False`
+
+**Note:** The batch endpoints use inline task creation with `asyncio.gather()`, not the DocumentService batch methods.
 
 ## Monitoring & Observability
 
 ### Health Checks
 The `/api/health` endpoint checks:
-- ChromaDB connectivity and document count
-- LLM service availability
-- Overall system status (healthy/degraded)
+- ChromaDB connectivity and document count (via `store.count()`)
+- LLM service availability (via `llm_client.health_check()` with configured completion model)
+- Overall system status: "healthy" if both dependencies are healthy, "degraded" otherwise
+- Returns `HealthResponse` with detailed status for each component
 
 ### Request Tracking
-- Unique request IDs (X-Request-ID header)
-- Request/response logging
-- Error correlation via request ID
+- Unique request IDs (X-Request-ID header) - generated if not provided
+- Request stored in `request.state.request_id`
+- Returned in response headers for client correlation
+- Used in error responses for debugging
 
-### Metrics (via logs)
-- Document creation/update counts
-- Search query patterns
-- Token usage statistics
-- Response times
+### Logging
+- Structured logging via `src.logger` (Loguru)
+- Request/response logging at DEBUG level (`log_requests` middleware)
+- Info-level logs for major operations (document creation, search, chat)
+- Error logging with full exception traces
+- Performance timing in chat endpoints (service init, chat execution, total time)
+- Token usage logged for chat operations
+
+### Metrics
+Currently via logs only (no dedicated metrics system):
+- Document creation counts
+- Search queries and result counts
+- Chat token usage and timing
+- Error rates and types
 
 ## Testing Considerations
 
@@ -322,18 +356,22 @@ When testing the API:
 ## Performance Optimization
 
 ### Current Optimizations
-- Singleton services to avoid recreation
-- Batch processing for multiple documents
-- GZIP compression for large responses
-- Connection pooling in ChromaDB
-- Async operations throughout
+- Singleton services to avoid recreation (stores, clients)
+- Module-level singleton instances with initialization checks
+- Parallel batch processing via `asyncio.gather()` when enabled
+- GZIP compression for responses > 1KB
+- ChromaDB internal caching and connection pooling
+- Async operations throughout the stack
+- Hybrid search runs vector and graph queries in parallel
+- Query expansion can be disabled for faster searches
 
 ### Future Considerations
-- Redis for distributed rate limiting
-- Database connection pooling
+- Redis for distributed rate limiting (not currently implemented)
 - Response caching for common queries
-- Background job processing with Celery
-- WebSocket support for streaming chat
+- Background job processing for large batch operations
+- WebSocket support for streaming chat responses
+- Connection pooling for ArangoDB
+- Result pagination for large search results
 
 ## Error Recovery
 
@@ -385,26 +423,39 @@ data/pdfs/
 
 ## Important Notes
 
-1. **Document Type Design**: All documents (Paper, PaperOverview, plain Document) are stored uniformly in ChromaDB. Type-specific fields go in metadata. The API does NOT create Paper objects - it creates Documents with paper metadata.
+1. **Document Type Design**: DocumentService creates Paper objects (not plain Documents) for pipeline compatibility. After chunking, everything is stored as Document instances in ChromaDB with paper metadata.
 2. **ArXiv Integration**: ArXiv-specific endpoints are on the document router because arxiv is just a document source. Papers are documents with arxiv metadata.
-3. **PDF Upload**: Files are permanently stored in `data/pdfs/uploads/` with deduplication
+3. **PDF Upload**: Files are permanently stored in `data/pdfs/uploads/` with SHA256-based deduplication via `PDFStorage`
 4. **ArXiv Storage**: Papers stored in `data/pdfs/arxiv/` with content-based deduplication
-5. **PDF Retrieval**: Documents with PDFs have a `pdf_url` in metadata for UI access
-6. **Rate Limiting**: In-memory only, resets on restart
-7. **Database Sessions**: Placeholder for future SQL support
-8. **Streaming**: Response streaming not yet implemented
-9. **WebSockets**: Not currently supported but considered for chat
-10. **Chat Service Location**: ConversationService is in `src.chat.service`, not in API services
+5. **PDF Retrieval**: `GET /api/documents/{id}/pdf` returns the PDF file with proper headers for inline viewing
+6. **PDF URLs**: List endpoint adds `pdf_url` to metadata and clears content for lightweight responses
+7. **Pipeline Config**: `PipelineConfig` model exists but is NOT currently used - all routes use `create_default_pipeline()`
+8. **Authentication**: Not implemented - no API key checks or user authentication
+9. **Rate Limiting**: Not implemented - no request throttling
+10. **Streaming**: Response streaming not yet implemented
+11. **WebSockets**: Not currently supported but considered for chat
+12. **Chat Service Location**: ConversationService is in `src.chat.service`, not in API services
+13. **Graph Store**: Optional - ArangoDB graph store only initialized if `config.graph_store.enabled=True`
+14. **Chunk Filtering**: `list_documents()` automatically filters out chunks (documents with `chunk_index` in metadata)
+15. **Deduplication**: List endpoint deduplicates by arxiv_id or original_filename to prevent showing duplicate papers
+
+## Recent Fixes
+
+1. **Added missing asyncio import** - `document_routes.py` now imports asyncio for `asyncio.gather()` in batch operations
+2. **Fixed search endpoint** - Added missing `llm_client` dependency to `/api/documents/search` endpoint (required by SearchService for query expansion)
 
 ## Debugging Tips
 
-1. Check request IDs in logs for tracing
-2. Use `/docs` for interactive API testing
-3. Monitor health endpoint for service status
-4. Check rate limit headers in responses
-5. Validate request payloads against models
-6. Review middleware order for issues
-7. Enable debug mode for detailed errors
+1. Check request IDs in logs for tracing (X-Request-ID header)
+2. Use `/docs` for interactive API testing (Swagger UI)
+3. Monitor health endpoint for service status (`/api/health`)
+4. Validate request payloads against models (Pydantic validation)
+5. Review middleware order for issues (CORS must be first)
+6. Enable debug mode for detailed errors (`config.debug = True`)
+7. Check ChromaDB connection and document count via health endpoint
+8. Use structured logging output for debugging pipeline stages
+9. Verify PDF paths exist before accessing via `/api/documents/{id}/pdf`
+10. Check graph store initialization logs if graph features not working
 
 ## Security Best Practices
 

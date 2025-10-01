@@ -6,6 +6,13 @@ This document provides guidance for Claude Code and other AI agents when working
 
 The `src/clients` module provides a unified interface for interacting with multiple Large Language Model (LLM) providers. It abstracts the complexity of different provider APIs through a common interface, leveraging LiteLLM for broad compatibility.
 
+**Module Exports** (`__init__.py`):
+- `BaseLLMClient`: Base implementation using LiteLLM
+- `LLMClientFactory`: Factory for creating provider-specific clients
+- `OpenAIClient`: OpenAI-specific client
+- `AnthropicClient`: Anthropic-specific client
+- `LocalLLMClient`: Client for local inference servers
+
 ## Architecture
 
 ### Core Components
@@ -23,43 +30,67 @@ The foundation class that implements the common LLM client interface using LiteL
 - Comprehensive logging at multiple levels (INFO, DEBUG, TRACE)
 
 **Core Methods:**
-- `complete()`: Standard text completion
-- `complete_structured()`: JSON schema-constrained outputs with validation
+- `complete()`: Standard text completion with optional tool calling support
+- `complete_structured()`: JSON schema-constrained outputs with validation and automatic retry
 - `embed()`: Text embedding generation with automatic batching
-- `health_check()`: Provider connectivity verification
+- `health_check()`: Provider connectivity verification (skips for providers without hardcoded models)
+- `get_provider()`: Returns the configured LLMProvider
 - `get_supported_models()`: List of supported models per provider
+
+**Tool Calling Support:**
+- Extracts `tool_calls` from completion responses when present
+- Returns structured tool call data with `id`, `type`, and `function` details
+- Compatible with function calling APIs (OpenAI, Anthropic, etc.)
+
+**Supported Models (in BaseLLMClient):**
+- Returns hardcoded model lists for major providers (OpenAI, Anthropic, Google, Cohere, Mistral, Groq, DeepSeek)
+- Returns empty list for local providers (Ollama, LMStudio, LlamaCpp, OpenAI Compatible) - use LocalLLMClient's `list_available_models()` instead
+- Provider-specific clients may override with extended model lists
 
 #### 2. LLMClientFactory (`factory.py`)
 Factory pattern implementation for creating appropriate client instances.
 
 **Key Features:**
 - Automatic provider detection from API URLs
-- Environment variable configuration
-- Client registry for extensibility
+- Environment variable configuration with fallback to generic `LLM_API_KEY`
+- Client registry for extensibility (use `register_client()` to add new providers)
 - Smart configuration building with precedence rules
+- Automatic `api_base` vs `api_url` routing based on provider type
 
 **Provider Detection Logic:**
-- Analyzes API URL patterns to identify providers
+- Analyzes API URL patterns to identify providers via hostname matching
+- Checks for provider-specific hostnames (e.g., `api.openai.com`, `api.anthropic.com`)
 - Defaults to OPENAI_COMPATIBLE for unknown endpoints
-- Special port detection for local providers (Ollama: 11434, LMStudio: 1234, LlamaCpp: 8080)
+- Special handling for localhost/127.0.0.1/0.0.0.0:
+  - Port 11434 or path contains "ollama" → OLLAMA
+  - Port 1234 → LMSTUDIO
+  - Port 8080 → LLAMACPP
+  - Other ports → OPENAI_COMPATIBLE
 
 #### 3. Provider-Specific Clients
 
 **OpenAIClient** (`openai_client.py`)
 - Direct OpenAI API support
-- Extended model list including GPT-4o, GPT-3.5, and embedding models
+- Extended model list including GPT-4o variants (latest: `gpt-4o-2024-11-20`), GPT-4 Turbo, GPT-3.5, and embedding models (`text-embedding-3-small`, `text-embedding-3-large`, `text-embedding-ada-002`)
 - No model name transformation needed
+- Includes 22 supported models across chat and embedding
 
 **AnthropicClient** (`anthropic_client.py`)
 - Claude model family support
-- Includes latest Sonnet, Haiku, and Opus variants
-- Direct model name passthrough
+- Latest models: `claude-3-5-sonnet-20241022`, `claude-3-5-haiku-20241022`
+- Includes Claude 3 Opus, Sonnet, Haiku, and legacy Claude 2.x models
+- Direct model name passthrough (no transformation)
+- Includes 8 supported models total
 
 **LocalLLMClient** (`local_client.py`)
-- Supports local inference servers (Ollama, LMStudio, LlamaCpp)
-- Dynamic model discovery for Ollama
-- Configurable API base URLs with sensible defaults
-- Async model listing capability
+- Supports local inference servers (Ollama, LMStudio, LlamaCpp, OpenAI Compatible)
+- Dynamic model discovery for Ollama via `/api/tags` endpoint
+- Automatic default API base configuration:
+  - Ollama: `http://localhost:11434`
+  - LMStudio: `http://localhost:1234/v1`
+  - LlamaCpp: `http://localhost:8080/v1`
+- Async `list_available_models()` method for runtime model discovery
+- Includes 14+ predefined Ollama models (llama3.x, qwen2.5, gemma2, mistral, mixtral, codellama, deepseek-coder-v2, embeddings)
 
 ### Type System
 
@@ -134,7 +165,9 @@ config = CompletionConfig(
 )
 
 response = await client.complete(messages, config)
-print(response.content)
+print(response.content)  # Text response
+print(response.usage)    # Token usage dict: {"prompt_tokens", "completion_tokens", "total_tokens"}
+print(response.tool_calls)  # Tool calls if present, otherwise None
 ```
 
 ### Structured Output
@@ -177,6 +210,23 @@ response = await client.embed(texts, embedding_config)
 embeddings = response.embeddings  # List of embedding vectors
 ```
 
+### Local Model Discovery (LocalLLMClient only)
+
+```python
+from src.clients import LocalLLMClient
+from src.config import LLMClientConfig, LLMProvider
+
+# Create Ollama client
+config = LLMClientConfig(provider=LLMProvider.OLLAMA)
+client = LocalLLMClient(config)
+
+# Get predefined models
+supported = client.get_supported_models()  # Returns hardcoded list
+
+# Dynamically discover available models (queries Ollama API)
+available = await client.list_available_models()  # Returns actual installed models
+```
+
 ## Configuration Precedence
 
 1. Explicit configuration parameters (highest)
@@ -200,10 +250,33 @@ The module uses comprehensive logging with three levels:
 
 ## Error Handling
 
-- All clients raise exceptions for API errors
-- Structured output includes automatic retry logic for validation failures
-- Health checks return boolean status without raising exceptions
-- Detailed error logging includes error type and provider context
+All client methods have comprehensive error handling:
+
+**Completion Errors:**
+- API errors are propagated with detailed logging (error type, provider, model)
+- Logs at ERROR level with exception details
+- No automatic retry (configure via `max_retries` in LLMClientConfig for connection-level retries)
+
+**Structured Output Errors:**
+- `JSONDecodeError`: Automatic retry up to `max_retries` (default: 3)
+- `ValidationError`: Automatic retry with error feedback to LLM
+- Retries include system message with validation error details
+- Final attempt failure raises the exception
+
+**Embedding Errors:**
+- Batch processing failures are logged with batch number and error type
+- Full exception propagated after logging
+
+**Health Check Errors:**
+- Returns `False` on failure, does not raise exceptions
+- Logs error details at ERROR level
+- Skips check for providers without hardcoded models (returns `True`)
+
+**Logging Pattern:**
+- INFO: High-level operation status
+- ERROR: Failures with exception details
+- DEBUG: Error context (type, provider)
+- TRACE: Detailed debugging info
 
 ## Extension Points
 
@@ -235,19 +308,35 @@ def _prepare_model_name(self, model: str) -> str:
 
 ## Known Issues and Limitations
 
-1. **Local Providers**: Require manual API base configuration or rely on default ports
+1. **Local Providers**: Require manual API base configuration or rely on default ports (automatically configured if not specified)
 2. **Embedding Batching**: Automatic batching may impact latency for small request volumes
-3. **Model Discovery**: Dynamic model listing only implemented for Ollama provider
+3. **Model Discovery**: Dynamic model listing only implemented for Ollama provider via `list_available_models()`
+4. **Health Checks**: Automatically skipped for providers without hardcoded model lists (Ollama, LMStudio, etc.) - they return `True` by default
+5. **Structured Output**: Uses JSON schema mode with automatic retry on validation failures (max retries configurable)
 
 ## Best Practices
 
 1. **Always use the factory** for client creation to ensure proper configuration
-2. **Set appropriate timeouts** for long-running operations
-3. **Use structured outputs** when you need validated, typed responses
-4. **Configure batch sizes** for embeddings based on your use case
-5. **Enable debug logging** for troubleshooting provider issues
-6. **Implement health checks** before critical operations
+2. **Set appropriate timeouts** for long-running operations (default: 30s)
+3. **Use structured outputs** when you need validated, typed responses (automatic retry on validation failures)
+4. **Configure batch sizes** for embeddings based on your use case (default: 100)
+5. **Enable debug logging** for troubleshooting provider issues (INFO, DEBUG, TRACE levels available)
+6. **Implement health checks** before critical operations (note: skipped for local providers without models)
 7. **Handle provider-specific errors** gracefully with fallback strategies
+8. **For Ollama**: Use `list_available_models()` to discover installed models dynamically
+9. **Tool calling**: Check `response.tool_calls` after completion to handle function calls
+10. **Token tracking**: Use `response.usage` to monitor token consumption across requests
+
+## Important Implementation Details
+
+1. **LiteLLM Configuration**: Set globally on client initialization (verbose=False, drop_params=True)
+2. **Model Name Transformation**: Applied automatically based on provider (e.g., `ollama/`, `azure/`, `openai/` prefixes)
+3. **Embedding Response Handling**: Supports both dict and object responses from LiteLLM for compatibility
+4. **Custom Headers**: Passed via `extra_headers` parameter when provided in config
+5. **API Base vs API URL**: Local providers use `api_base`, cloud providers may use `api_url`
+6. **Message Conversion**: Messages converted to dicts using `model_dump(exclude_none=True)`
+7. **Token Usage Tracking**: Accumulated across batches for embedding operations
+8. **Structured Output Retry**: Adds system message with validation error to conversation on retry
 
 ## Testing Considerations
 
@@ -257,3 +346,5 @@ When writing tests for code using these clients:
 3. Test batch processing edge cases for embeddings
 4. Verify structured output validation and retry logic
 5. Ensure environment variable precedence is respected
+6. Test tool call extraction from completion responses
+7. Verify automatic retry behavior for structured outputs (JSON/validation errors)

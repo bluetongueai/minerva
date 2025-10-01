@@ -1,10 +1,17 @@
 # CLAUDE.md - Chat Module Documentation
 
-This document provides guidance for working with the chat module in the Minerva.
+This document provides guidance for working with the chat module in the Minerva project.
 
 ## Module Overview
 
-The chat module implements stateless conversational RAG (Retrieval-Augmented Generation) functionality, enabling interactive Q&A sessions with indexed academic papers. It bridges the vector store, LLM clients, and API endpoints to provide context-aware conversational experiences. The system is completely stateless - conversation history must be provided by the client with each request.
+The chat module (`src/chat/`) implements stateless conversational RAG (Retrieval-Augmented Generation) functionality, enabling interactive Q&A sessions with indexed academic papers. It bridges the vector store, knowledge graph, LLM clients, and API endpoints to provide context-aware conversational experiences with optional agentic tool execution.
+
+**Key Characteristics**:
+- **Stateless Architecture**: No server-side conversation persistence - client manages full history
+- **Hybrid Search Integration**: Automatic query classification and vector+graph fusion for context retrieval
+- **Agent Loop Support**: Optional iterative tool execution with 12 available tools
+- **Focus Document Awareness**: Boost relevance for specific papers in conversations
+- **Token-Budgeted Context**: Intelligent context window management with configurable limits
 
 ## Architecture
 
@@ -40,23 +47,27 @@ Simple prompt template loader and formatter:
   from src.chat.prompt import Prompt
 
   # Load prompt from file
-  prompt = Prompt.load("prompts/analysis.txt")
+  prompt = Prompt.load("src/prompts/base_prompt.txt")
 
   # Format with variables
   formatted = prompt.format(
-      paper_content=paper.content,
-      task="extract key concepts"
+      context=context_string
   )
   ```
-- **Note**: Used primarily by AnalyzeStage for LLM prompt formatting
+- **Implementation**: Simple dataclass wrapper around string templates
+- **Note**: Used by ConversationService for system prompt formatting and by AnalyzeStage for LLM prompt formatting
 
 #### 4. Data Models (`models.py`)
 Pydantic models defining the conversation interface:
-- **ConversationMessage**: Individual message with role and content
+- **ConversationRole**: Enum with SYSTEM, USER, ASSISTANT roles
+- **ConversationMessage**: Individual message with role, content, and optional timestamp
 - **ConversationRequest**: Chat request with complete conversation history and parameters (stateless - client must send full history)
-- **SourceDocument**: Retrieved document reference with relevance score
-- **ConversationResponse**: Complete response with sources and token stats
-- **StreamingConversationChunk**: Incremental response for streaming
+  - Includes `focus_document_id` for boosting relevance of specific document chunks
+- **FilteredConversationRequest**: Extends ConversationRequest with metadata filters
+- **PaperConversationRequest**: Extends ConversationRequest with ArXiv ID for paper-specific chat
+- **SourceDocument**: Retrieved document reference with relevance score and metadata
+- **ConversationResponse**: Complete response with sources, model info, and token stats
+- **StreamingConversationChunk**: Incremental response for streaming with delta and finished flag
 
 ## Data Flow
 
@@ -64,11 +75,14 @@ Pydantic models defining the conversation interface:
 User Query → ConversationService
     ↓
 1. Extract last user message for retrieval
-2. Search ChromaDB for relevant documents
-3. Build token-budgeted context window
-4. Prepare system prompt with context
-5. Send to LLM with conversation history
-6. Return response with sources
+2. Hybrid Search (HybridSearchService): Fuse vector + graph results with auto query classification
+3. Optional focus document boost (1.3x multiplier for chunks from specific paper)
+4. Build token-budgeted context window with source metadata
+5. Prepare system prompt with context (+ focus document info if applicable)
+6. Add conversation history to messages
+7. If tools enabled: Run agent loop with tool execution
+8. Else: Standard LLM completion
+9. Return response with sources and token stats
 ```
 
 ## Key Features
@@ -80,15 +94,18 @@ The conversation system is completely stateless:
 - Each request is independent - no session tracking
 - Simplifies scaling and deployment
 
-### Tool-Based Agent System (NEW)
-The chat system now supports agentic workflows with tool calling:
+### Tool-Based Agent System
+The chat system supports agentic workflows with tool calling:
 - **Tool Registry Integration**: Automatic tool discovery from `src/tools/` module
 - **Agent Loop**: Iterative tool execution until task completion or max iterations
-- **Available Tools**: SearchTool, GetDocumentTool, ListDocumentsTool, MetadataSearchTool, UpdateDocumentTool
-- **Configurable**: Enable/disable via `config.tools.enabled` (default: disabled)
-- **Max Iterations**: Configurable safety limit (default: 10, max: 20)
+- **Available Tools** (12 total):
+  - **Vector Store Tools** (5): SearchTool, GetDocumentTool, ListDocumentsTool, MetadataSearchTool, UpdateDocumentTool
+  - **Knowledge Graph Tools** (5): GetCitationsTool, GetRelatedPapersTool, FindCitationPathTool, GetConceptPapersTool, GetPapersByAuthorTool
+  - **External Tools** (2): FetchPaperTool, WebSearchTool
+- **Configurable**: Enable/disable via `config.tools.enabled` (default: **enabled** as of current implementation)
+- **Max Iterations**: Configurable safety limit (default: 10 via `config.tools.max_iterations`)
 - **Tool Execution**: Each tool call is validated, executed, and results fed back to the LLM
-- **Error Handling**: Failed tool calls return structured error responses
+- **Error Handling**: Failed tool calls return structured error responses with JSON format
 
 **How It Works**:
 1. When tools are enabled, tool schemas are injected into LLM completion requests
@@ -99,79 +116,120 @@ The chat system now supports agentic workflows with tool calling:
 
 **Configuration**:
 ```python
-config.tools.enabled = True  # Enable tool usage
-config.tools.max_iterations = 10  # Max agent loop iterations
-config.tools.parallel_execution = False  # Future: parallel tool execution
+config.tools.enabled = True  # Enable tool usage (default: True as of current implementation)
+config.tools.max_iterations = 10  # Max agent loop iterations (default: 10)
+config.tools.parallel_execution = False  # Future: parallel tool execution (not yet implemented)
 ```
+
+### Hybrid Search Integration
+The chat system uses HybridSearchService for intelligent context retrieval:
+- **Automatic Query Classification**: Determines if query needs vector, graph, or both
+- **Result Fusion**: Combines vector similarity and graph-based retrieval using RRF or weighted fusion
+- **Query Expansion**: Optional query expansion for better retrieval (configurable)
+- **Source Tracking**: Each retrieved document includes vector rank, graph rank, and fusion source
+- **Focus Document Boost**: Optional 1.3x relevance multiplier for chunks from a specific paper
+
+### Focus Document Feature
+The `focus_document_id` parameter enables paper-aware conversations:
+- **Auto Context Boost**: Chunks from focus document get 1.3x relevance score
+- **System Prompt Enhancement**: LLM is informed about the currently viewed paper
+- **Implicit Reference Handling**: "this paper" refers to focus document
+- **Tool Suggestion**: System prompt suggests using `get_document` tool for full content
 
 ### 1. Multi-Mode Chat Operations
 
 #### Index-Wide Chat (`chat_with_index`)
-- Searches entire document collection
+- Searches entire document collection using hybrid search
 - Supports metadata filtering for scoped queries
-- Returns relevant sources with relevance scores
+- Supports focus document for paper-aware conversations
+- Returns relevant sources with relevance scores and fusion metadata
+- Enables agent loop with tool execution when tools are enabled
 
 #### Paper-Specific Chat (`chat_with_paper`)
-- Filters context to single ArXiv paper
-- Maintains conversation context within paper scope
+- Filters context to single ArXiv paper via metadata filter
+- Delegates to `chat_with_index` with `arxiv_id` filter
 - Ideal for deep-dive paper analysis
 
 #### Streaming Support (`chat_with_streaming`)
 - Async generator for real-time responses
-- Incremental token delivery
+- Incremental token delivery via deltas
 - Sources and stats in final chunk
+- **Note**: Streaming does not support tool execution (tools require complete responses)
 
 ### 2. Context Management
 
 #### Token Budget Control
-- Configurable max context tokens (default 3000)
+- Configurable max context tokens (default 3000, range: 100-10000)
 - Dynamic document inclusion based on token limits
-- Model-specific tokenizer selection
+- Model-specific tokenizer selection via tiktoken
+- Falls back to cl100k_base encoding if model not found
 
 #### Source Attribution
-- Automatic source numbering in prompts
-- Source metadata preservation
-- Relevance score tracking
+- Automatic source numbering in prompts (e.g., "[Source 1]")
+- Includes Document ID and Parent Paper ID for tool calling
+- Preserves full metadata (title, arxiv_id, references, etc.)
+- Includes reference lists when available
+- Tracks vector rank, graph rank, and fusion source
+- Relevance score tracking with optional focus boost
 
 ### 3. Flexible Configuration
 
 #### Request Parameters
-- `max_context_documents`: Number of documents to retrieve (1-20)
-- `max_context_tokens`: Token budget for context (100-10000)
-- `temperature`: LLM creativity control (0.0-2.0)
-- `model`: Override default LLM model
-- `include_sources`: Toggle source inclusion in response
-- `stream`: Enable streaming responses
+- `messages`: List of ConversationMessage (required - full history for stateless chat)
+- `max_context_documents`: Number of documents to retrieve (default: 5, range: 1-20)
+- `max_context_tokens`: Token budget for context (default: 3000, range: 100-10000)
+- `temperature`: LLM creativity control (default: 0.7, range: 0.0-2.0)
+- `model`: Override default LLM model (optional)
+- `include_sources`: Toggle source inclusion in response (default: True)
+- `stream`: Enable streaming responses (default: False)
+- `focus_document_id`: Document ID to boost in search results (optional, applies 1.3x multiplier)
 
 ## Integration Points
 
 ### Dependencies
 ```python
 # Storage layer
-- ChromaDBStore: Vector retrieval
-- DocumentEmbedder: Query embedding
+- ChromaDBStore: Vector database access
+- DocumentEmbedder: Query embedding for retrieval
+- PDFStorage: PDF file storage (for FetchPaperTool)
+- ArangoDBGraphStore: Knowledge graph access (optional, for graph tools)
+
+# Search layer
+- HybridSearchService: Unified vector + graph search with fusion
 
 # LLM layer
-- LLMClient: Model interactions
-- Message: LLM message format (now supports tool_calls and tool_call_id)
-- CompletionConfig: Generation parameters (now supports tools and tool_choice)
-- ToolCall: Tool call representation
+- LLMClient: Model interactions and completions
+- Message: LLM message format (supports tool_calls and tool_call_id)
+- CompletionConfig: Generation parameters (supports tools and tool_choice)
+- ToolCall: Tool call representation for agent loop
 
-# Tools layer (NEW)
-- ToolRegistry: Central tool management
+# Tools layer
+- ToolRegistry: Central tool management and execution
 - Tool: Base class for all tools
-- Available tools: SearchTool, GetDocumentTool, ListDocumentsTool, MetadataSearchTool, UpdateDocumentTool
+- 12 available tools across vector store, knowledge graph, and external categories
+
+# Pipeline layer
+- Pipeline: For FetchPaperTool document processing
 
 # Configuration
 - AppConfig: Global settings
 - CompletionConfig: Model-specific config
 - ToolsConfig: Tool system configuration (enabled, max_iterations, parallel_execution)
+- HybridSearchConfig: Fusion method, weights, query expansion settings
 ```
 
 ### API Endpoints
+The chat service powers these API endpoints:
 ```python
-# Conversational endpoint (stateless)
-POST /api/chat  # Chat with indexed documents (client sends full history)
+POST /api/chat/                    # Chat with entire index (stateless)
+POST /api/chat/filtered            # Chat with metadata-filtered documents
+POST /api/chat/paper/{arxiv_id}    # Chat about specific paper
+
+# All endpoints:
+# - Accept ConversationRequest with full message history
+# - Return ConversationResponse with response text, sources, and token stats
+# - Support optional focus_document_id for paper-aware conversations
+# - Enable tool execution when config.tools.enabled = True
 ```
 
 ## Implementation Patterns
@@ -182,23 +240,35 @@ service = ConversationService(
     store=chromadb_store,
     llm_client=llm_client,
     embedder=embedder,
-    config=app_config
+    config=app_config,
+    graph_store=graph_store  # Optional, enables graph tools
 )
+
+# Service auto-initializes:
+# - HybridSearchService (for context retrieval)
+# - ContextBuilder (for token management)
+# - ToolRegistry (if config.tools.enabled)
+# - Base prompt template (from src/prompts/base_prompt.txt)
 ```
 
 ### 2. Basic Chat Flow
 ```python
-# Prepare request
+# Prepare request with full conversation history (stateless)
 request = ConversationRequest(
     messages=[
-        ConversationMessage(role=ConversationRole.USER, content="Question?")
+        ConversationMessage(role=ConversationRole.USER, content="What are transformers?"),
+        ConversationMessage(role=ConversationRole.ASSISTANT, content="Transformers are..."),
+        ConversationMessage(role=ConversationRole.USER, content="How do they work?")
     ],
     max_context_documents=5,
-    max_context_tokens=3000
+    max_context_tokens=3000,
+    focus_document_id="doc-abc123"  # Optional: boost specific paper
 )
 
-# Execute chat
-response, sources, stats = await service.chat_with_index(request)
+# Execute chat (returns tuple)
+response_text, sources, token_stats = await service.chat_with_index(request)
+
+# token_stats includes: prompt_tokens, completion_tokens, total_tokens, context_tokens
 ```
 
 ### 3. Streaming Implementation
@@ -247,67 +317,136 @@ async for chunk in service.chat_with_streaming(request):
 - Conversation history depth (managed in prompts)
 - Concurrent request handling (async-ready)
 
-## Agent Loop Implementation Details
+## Internal Implementation Details
 
-### Tool Execution Flow
+### Context Retrieval (`_retrieve_context`)
 ```python
-1. LLM Response with Tool Calls:
-   {
-     "tool_calls": [
-       {
-         "id": "call_abc123",
-         "type": "function",
-         "function": {
-           "name": "search_documents",
-           "arguments": '{"query": "transformers", "n_results": 5}'
-         }
-       }
-     ]
-   }
+# Uses HybridSearchService for intelligent retrieval
+async def _retrieve_context(
+    query: str,
+    max_documents: int,
+    metadata_filter: Optional[Dict],
+    focus_document_id: Optional[str]
+) -> List[SourceDocument]:
+    # 1. Hybrid search with auto query classification
+    hybrid_results = await self.hybrid_search.search(query, n_results, metadata_filter)
 
-2. Tool Execution:
-   - Parse tool arguments (JSON string → dict)
-   - Execute via ToolRegistry.execute_tool()
-   - Handle success/error with structured response
+    # 2. Convert to SourceDocument with optional focus boost
+    for result in hybrid_results:
+        relevance_score = result.score
+        if focus_document_id and result.document.metadata.get("parent_document_id") == focus_document_id:
+            relevance_score *= 1.3  # Boost chunks from focus document
 
-3. Tool Result Message:
-   {
-     "role": "tool",
-     "content": '{"results": [...]}',
-     "tool_call_id": "call_abc123",
-     "name": "search_documents"
-   }
+        sources.append(SourceDocument(...))
 
-4. Continue Loop:
-   - Append tool results to conversation
-   - Call LLM again with updated history
-   - Repeat until no more tool calls
+    # 3. Re-sort by boosted scores
+    if focus_document_id:
+        sources.sort(key=lambda x: x.relevance_score, reverse=True)
 ```
 
-### Safety & Performance
-- **Max Iterations**: Prevents infinite loops (configurable, default 10)
-- **Token Tracking**: Accumulates token usage across all iterations
-- **Error Recovery**: Failed tools return error JSON, loop continues
-- **Logging**: Detailed logging at each step for debugging
+### Context Window Building (`_build_context_window`)
+```python
+# Token-budgeted context construction
+def _build_context_window(sources, max_tokens, model) -> str:
+    for i, source in enumerate(sources):
+        source_text = f"[Source {i+1}]\n"
+        source_text += f"Document ID: {source.document_id}\n"
+
+        # Add parent paper ID for chunk tracking
+        if source.metadata.get("parent_document_id"):
+            source_text += f"Parent Paper ID: {parent_id}\n"
+
+        # Add metadata (title, arxiv_id, references)
+        # Add content snippet
+
+        # Check token budget - break if exceeded
+        if current_tokens + tokens > max_tokens:
+            break
+```
+
+### Agent Loop Implementation (`_run_agent_loop`)
+```python
+async def _run_agent_loop(messages, completion_config, max_iterations):
+    iteration = 0
+    total_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+
+    while iteration < max_iterations:
+        # 1. Call LLM with tool schemas
+        response = await self.llm_client.complete(messages, completion_config)
+
+        # 2. Check for tool calls
+        if response.tool_calls:
+            # Add assistant message with tool calls
+            assistant_message = Message(role="assistant", content=response.content, tool_calls=...)
+            messages.append(assistant_message)
+
+            # 3. Execute tools
+            tool_results = await self._execute_tool_calls(response.tool_calls)
+            messages.extend(tool_results)  # Append tool messages
+
+            # 4. Continue loop
+            continue
+
+        # No tool calls - return final response
+        return response.content, total_usage
+```
+
+### Tool Execution (`_execute_tool_calls`)
+```python
+async def _execute_tool_calls(tool_calls) -> List[Message]:
+    tool_messages = []
+
+    for tool_call in tool_calls:
+        # 1. Parse arguments
+        arguments = json.loads(tool_call["function"]["arguments"])
+
+        # 2. Execute via registry
+        result = await self.tool_registry.execute_tool(tool_name, **arguments)
+
+        # 3. Format result as JSON
+        if result.success:
+            content = json.dumps(result.data, default=str)
+        else:
+            content = json.dumps({"error": result.error})
+
+        # 4. Create tool message
+        tool_messages.append(Message(
+            role="tool",
+            content=content,
+            tool_call_id=tool_id,
+            name=tool_name
+        ))
+
+    return tool_messages
+```
+
+### Safety & Performance Notes
+- **Max Iterations**: Prevents infinite loops (configurable via `config.tools.max_iterations`, default 10)
+- **Token Tracking**: Accumulates token usage across all agent loop iterations
+- **Error Recovery**: Failed tools return structured error JSON, agent loop continues
+- **Detailed Logging**: Logs tool execution time, results, and agent loop progress
+- **Focus Document Boost**: 1.3x multiplier applied to chunks from focus paper
+- **Context Logging**: Full context injected into LLM is logged for debugging
 
 ## Future Enhancements
 
 ### Potential Improvements
-1. **Semantic caching**: Cache similar query results
-2. **Hybrid search**: Combine vector + keyword retrieval
-3. **Citation formatting**: Enhanced source referencing
-4. **Optional conversation persistence**: Add optional server-side history storage
-5. **Session management**: Optional session tracking for stateful mode
-6. **Parallel tool execution**: Execute multiple independent tool calls simultaneously (config.tools.parallel_execution)
-7. **Tool usage analytics**: Track which tools are most useful
-8. **Dynamic tool selection**: LLM-driven tool filtering based on query
+1. **Semantic caching**: Cache similar query results for faster responses
+2. **Citation formatting**: Enhanced source referencing in responses
+3. **Optional conversation persistence**: Add optional server-side history storage
+4. **Session management**: Optional session tracking for stateful mode
+5. **Parallel tool execution**: Execute multiple independent tool calls simultaneously (config.tools.parallel_execution flag exists but not implemented)
+6. **Tool usage analytics**: Track which tools are most useful for different query types
+7. **Dynamic tool selection**: LLM-driven tool filtering based on query context
+8. **Streaming with tools**: Add streaming support for agent loop (currently tools disable streaming)
 
 ### Extension Points
-- Custom prompt templates
-- Alternative context strategies
-- Specialized paper analysis modes
-- Multi-modal content support
-- Custom tool implementations
+- Custom prompt templates (currently loads from `src/prompts/base_prompt.txt`)
+- Alternative context strategies beyond token-budgeted approach
+- Specialized paper analysis modes (e.g., methodology focus, results focus)
+- Multi-modal content support (figures, equations, tables)
+- Custom tool implementations via Tool base class
+- Alternative fusion methods in HybridSearchService
 
 ## Testing Approach
 
@@ -342,38 +481,62 @@ messages = [
         content="What are the latest advances in transformer architectures?"
     )
 ]
+request = ConversationRequest(messages=messages)
+response_text, sources, stats = await service.chat_with_index(request)
 ```
 
-### Paper Analysis
+### Paper Analysis with Focus
 ```python
-# Deep dive into specific paper
-response = await service.chat_with_paper(
-    arxiv_id="2017.03543",  # Attention is All You Need
-    request=ConversationRequest(messages=messages)
+# Deep dive into specific paper with focus boost
+response_text, sources, stats = await service.chat_with_paper(
+    arxiv_id="1706.03762",  # Attention is All You Need
+    request=ConversationRequest(
+        messages=messages,
+        focus_document_id="paper-doc-id"  # Boosts chunks from this paper
+    )
 )
 ```
 
 ### Filtered Research
 ```python
-# Query specific categories
-metadata_filter = {"categories": ["cs.CL", "cs.AI"]}
-response = await service.chat_with_index(
+# Query specific categories with metadata filter
+metadata_filter = {"categories": "cs.CL"}  # NLP papers only
+response_text, sources, stats = await service.chat_with_index(
     request=request,
     metadata_filter=metadata_filter
 )
 ```
 
+### Multi-Turn Conversation
+```python
+# Stateless multi-turn conversation (client manages history)
+request = ConversationRequest(
+    messages=[
+        ConversationMessage(role=ConversationRole.USER, content="What is attention?"),
+        ConversationMessage(role=ConversationRole.ASSISTANT, content="Attention is a mechanism..."),
+        ConversationMessage(role=ConversationRole.USER, content="How does it differ from RNNs?")
+    ]
+)
+response_text, sources, stats = await service.chat_with_index(request)
+```
+
 ## Monitoring & Logging
 
-### Key Metrics
-- Token usage per request
-- Context retrieval latency
-- LLM response time
-- Source relevance distribution
-- Conversation length statistics
+### Key Metrics Logged
+- **Token usage**: prompt_tokens, completion_tokens, total_tokens, context_tokens
+- **Context retrieval latency**: Hybrid search execution time
+- **LLM response time**: Completion time per iteration
+- **Tool execution time**: Per-tool timing in agent loop
+- **Source relevance distribution**: Scores with vector/graph ranks
+- **Agent loop iterations**: Number of tool execution rounds
+- **Focus document boost**: When applied and to which chunks
 
-### Debug Points
-- Query text (truncated for privacy)
-- Retrieved document count
-- Context token usage
-- Total conversation tokens
+### Debug Logging Points
+- Query text for context retrieval
+- Full context injected into LLM (logged at INFO level with separators)
+- Retrieved document count and sources
+- Context token usage and budget
+- Tool calls requested by LLM
+- Tool execution results (success/failure)
+- Agent loop progress (iteration count)
+- Total conversation tokens across iterations

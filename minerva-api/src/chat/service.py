@@ -365,7 +365,31 @@ class ConversationService:
         # Prepare messages for LLM
         llm_messages = []
 
-        system_prompt = self.base_prompt.format(context=context)
+        # Add focus document information to system prompt if present
+        focus_doc_info = ""
+        if request.focus_document_id:
+            # Try to get the focus document title/metadata
+            try:
+                focus_doc = self.store.get(request.focus_document_id)
+                if focus_doc:
+                    focus_title = focus_doc.metadata.get("title", "Unknown Title")
+                    focus_arxiv = focus_doc.metadata.get("arxiv_id", "")
+                    focus_doc_info = f"""
+
+IMPORTANT: The user is currently viewing a specific paper:
+- Document ID: {request.focus_document_id}
+- Title: {focus_title}
+{f"- ArXiv ID: {focus_arxiv}" if focus_arxiv else ""}
+
+When the user asks about "this paper", "the paper", or uses similar references without
+naming a specific paper, they are referring to this document. You can use the get_document
+tool with document_id="{request.focus_document_id}" to read the full content of this paper
+if you need more information beyond what's in the auto-injected context above.
+"""
+            except Exception as e:
+                logger.warning(f"Could not fetch focus document metadata: {e}")
+
+        system_prompt = self.base_prompt.format(context=context) + focus_doc_info
         llm_messages.append(Message(role="system", content=system_prompt))
 
         # Add conversation history
@@ -461,7 +485,31 @@ class ConversationService:
         # Prepare messages for LLM
         llm_messages = []
 
-        llm_messages.append(Message(role="system", content=self.base_prompt.format(context=context)))
+        # Add focus document information to system prompt if present
+        focus_doc_info = ""
+        if request.focus_document_id:
+            # Try to get the focus document title/metadata
+            try:
+                focus_doc = self.store.get(request.focus_document_id)
+                if focus_doc:
+                    focus_title = focus_doc.metadata.get("title", "Unknown Title")
+                    focus_arxiv = focus_doc.metadata.get("arxiv_id", "")
+                    focus_doc_info = f"""
+
+IMPORTANT: The user is currently viewing a specific paper:
+- Document ID: {request.focus_document_id}
+- Title: {focus_title}
+{f"- ArXiv ID: {focus_arxiv}" if focus_arxiv else ""}
+
+When the user asks about "this paper", "the paper", or uses similar references without
+naming a specific paper, they are referring to this document. You can use the get_document
+tool with document_id="{request.focus_document_id}" to read the full content of this paper
+if you need more information beyond what's in the auto-injected context above.
+"""
+            except Exception as e:
+                logger.warning(f"Could not fetch focus document metadata: {e}")
+
+        llm_messages.append(Message(role="system", content=self.base_prompt.format(context=context) + focus_doc_info))
 
         # Add conversation history
         for msg in request.messages:

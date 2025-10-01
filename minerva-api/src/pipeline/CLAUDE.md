@@ -2,7 +2,18 @@
 
 ## Overview
 
-The pipeline system provides a flexible, modular framework for processing documents through sequential, parallel, or conditional stages. It's designed specifically for processing academic papers (ArXiv documents) with support for extracting code references, datasets, bibliographic citations, and other research-related metadata.
+The pipeline system provides a flexible, modular framework for processing documents through sequential, parallel, or conditional stages. It's designed specifically for processing academic papers with support for extracting code references, datasets, bibliographic citations, technical concepts, and other research-related metadata.
+
+**Key Characteristics:**
+
+- **Async-first**: All stages use async/await for optimal I/O performance
+- **Composable**: Mix sequential, parallel, fork, and conditional stages
+- **Context-driven**: Stages communicate via shared PipelineContext
+- **LLM-powered**: Extraction stages use LLM structured output (Pydantic schemas)
+- **Idempotent**: IngestStage uses upsert for safe reprocessing
+- **Error handling**: Graceful degradation with error tracking in context
+- **Graph integration**: Extract entities and build knowledge graphs
+- **Multi-path processing**: ForkStage enables parallel document flows
 
 ## Architecture
 
@@ -15,25 +26,24 @@ The pipeline system provides a flexible, modular framework for processing docume
 
 ### Stage Types
 
-#### Base Stage Types
+#### Base Stage Types (in `stage_types/`)
 - **PipelineStage**: Abstract base class requiring `process()` implementation
-- **ConditionalStage**: Applies a stage only to documents matching a condition
-- **ParallelStage**: Runs multiple stages in parallel and combines results
-- **LambdaStage**: Applies arbitrary functions to documents
+- **ConditionalStage** (`stage_types/conditional.py`): Applies a stage only to documents matching a condition
+- **ParallelStage** (`stage_types/parallel.py`): Runs multiple stages in parallel and combines results
+- **ForkStage** (`stage_types/fork.py`): Processes documents through multiple parallel pipelines, each fork receives a copy of input documents and all outputs are combined
+- **LambdaStage** (`stage_types/lambda_stage.py`): Applies arbitrary functions to documents with support for sync/async, batch processing, and parallel execution
 
-#### Specialized Processing Stages
+#### Specialized Processing Stages (in `stages/`)
 - **ChunkStage** (`stages/chunk.py`): Chunks documents into smaller pieces using TextChunker
 - **EmbedStage** (`stages/embed.py`): Generates embeddings for documents using LLM clients
-- **IngestStage** (`stages/ingest.py`): Stores documents in vector database (assumes documents are already chunked and embedded)
-- **AnalyzeStage** (`stages/analyze.py`): Uses LLMs to generate structured PaperOverview from Paper documents via incremental analysis (7 phases)
-- **GraphContextEnrichmentStage** (`stages/graph_context_enrichment.py`): Enriches PaperOverview with citation network and concept graph insights using LLM analysis
-- **FetchArxivStage** (`stages/fetch_arxiv.py`): Fetches papers from ArXiv API and downloads PDFs
-- **ReferenceExtractionStage** (`stages/references.py`): Extracts bibliographic references and citations
-- **CodeExtractionStage** (`stages/code.py`): Identifies code repositories and implementations
-- **DatasetExtractionStage** (`stages/dataset.py`): Extracts dataset references and links
-- **EntityExtractionStage** (`stages/entity_extraction.py`): Extracts named entities (authors, concepts, organizations, tools) for knowledge graph construction
-- **GraphIngestStage** (`stages/graph_ingest.py`): Ingests papers and relationships into ArangoDB knowledge graph
-- **LambdaStage** (`stages/lambda.py`): Flexible stage for custom transformations
+- **IngestStage** (`stages/ingest.py`): Stores documents in vector database using upsert (idempotent operation)
+- **SummaryStage** (`stages/summary.py`): Creates Summary documents from Paper documents with LLM-generated summaries for paper-level search
+- **ReferenceExtractionStage** (`stages/references.py`): Extracts bibliographic references using LLM structured output
+- **CodeExtractionStage** (`stages/code.py`): Identifies code repositories using LLM structured output
+- **DatasetExtractionStage** (`stages/dataset.py`): Extracts dataset references using LLM structured output
+- **ConceptExtractionStage** (`stages/concepts.py`): Extracts technical concepts using LLM structured output
+- **EntityExtractionStage** (`stages/entities.py`): Extracts named entities (authors, concepts, organizations, tools) using LLM structured output
+- **GraphIngestStage** (`stages/graph_ingest.py`): Ingests papers, entities, and relationships into ArangoDB knowledge graph
 
 ## Usage Examples
 
@@ -70,7 +80,7 @@ pipeline = Pipeline([
 ### Conditional Processing
 
 ```python
-from src.pipeline.stage import ConditionalStage
+from src.pipeline.stage_types import ConditionalStage
 
 # Only process papers with certain categories
 ml_papers_only = ConditionalStage(
@@ -80,10 +90,37 @@ ml_papers_only = ConditionalStage(
 )
 ```
 
+### Pipeline Execution
+
+```python
+from src.types.pipeline.context import PipelineContext
+
+# Create pipeline context with LLM client and other dependencies
+context = PipelineContext(metadata={
+    "llm_client": llm_client,
+    "graph_store": graph_store,  # Optional for graph stages
+    "fail_fast": False  # Continue on errors (default)
+})
+
+# Execute pipeline
+documents = [Paper(...), Paper(...)]
+result_documents = await pipeline.execute(documents, context)
+
+# Check for errors
+if context.errors:
+    print(f"Pipeline completed with {len(context.errors)} errors")
+    for error in context.errors:
+        print(f"  - {error}")
+
+# Access stage outputs
+chunk_stats = context.get_stage_output("ChunkStage")
+embed_stats = context.get_stage_output("EmbedStage")
+```
+
 ### Parallel Processing
 
 ```python
-from src.pipeline.stage import ParallelStage
+from src.pipeline.stage_types import ParallelStage
 
 # Extract code and datasets in parallel
 parallel_extraction = ParallelStage(
@@ -95,10 +132,41 @@ parallel_extraction = ParallelStage(
 )
 ```
 
+### Fork Processing (Multiple Parallel Paths)
+
+```python
+from src.pipeline.stage_types import ForkStage
+
+# Process documents through multiple independent pipelines
+fork = ForkStage([
+    # Path 1: Chunk documents for detailed search
+    [
+        ChunkStage(),
+        EmbedStage(llm_client),
+        IngestStage(data_repository)
+    ],
+    # Path 2: Create summary for paper-level search
+    [
+        SummaryStage(),
+        EmbedStage(llm_client),
+        IngestStage(data_repository)
+    ],
+    # Path 3: Extract entities and build knowledge graph
+    [
+        EntityExtractionStage(),
+        ConceptExtractionStage(),
+        ReferenceExtractionStage(),
+        DatasetExtractionStage(),
+        CodeExtractionStage(),
+        GraphIngestStage()
+    ]
+])
+```
+
 ### Custom Lambda Transformations
 
 ```python
-from src.pipeline.stages.lambda import LambdaStage
+from src.pipeline.stage_types import LambdaStage
 
 # Simple transformation
 def add_processing_timestamp(doc, context):
@@ -121,42 +189,24 @@ async_stage = LambdaStage(
 )
 ```
 
-### AnalyzeStage for Paper Analysis
+### SummaryStage for Paper Summaries
 
-The AnalyzeStage uses **incremental analysis** by breaking down the monolithic structured output request into 7 smaller, focused phases:
-
-1. **Basic Metadata** - Title, authors, dates, categories
-2. **Categorization** - Research area, subdomain, topics, tags
-3. **Summary** - Executive summary, problem statement, approach, results, limitations
-4. **Concepts & Contributions** - Key concepts and research contributions
-5. **Technical Details** - Algorithms, models, frameworks, implementation details
-6. **Related Works** - Related papers and relationships
-7. **Impact Metrics** - Citation counts, influence scores, reproducibility
-
-This approach:
-- Reduces failure rates by using smaller requests
-- Enables faster responses (each phase completes quickly)
-- Allows independent retry logic per phase
-- Makes debugging easier with per-phase timing
+The SummaryStage creates Summary documents with LLM-generated structured summaries:
 
 ```python
-from src.pipeline.stages.analyze import AnalyzeStage
+from src.pipeline.stages import SummaryStage
 
-# Create analysis stage (gets LLM client from context)
-analyze_stage = AnalyzeStage(
-    prompt_path="src/prompts/overview_prompt.txt",  # Optional
+# Create summary stage (gets LLM client from context)
+summary_stage = SummaryStage(
+    prompt_path="src/prompts/summary_prompt.txt",  # Optional
     model="gpt-4o-mini",  # Optional model override
-    temperature=0.3,
-    max_tokens=4000,
-    name="PaperAnalysis"
+    temperature=0.3
 )
 
-# Use in pipeline
+# Use in pipeline - transforms Paper → Summary
 pipeline = (
     PipelineBuilder()
-    .add(FetchArxivStage())  # Fetch Paper documents
-    .add(analyze_stage)       # Transform Paper → PaperOverview (incremental)
-    .add(ChunkStage())        # Chunk the PaperOverview content
+    .add(summary_stage)       # Create Summary documents
     .add(EmbedStage(llm_client))  # Generate embeddings
     .add(IngestStage(data_repository))  # Store in vector DB
     .build()
@@ -165,90 +215,27 @@ pipeline = (
 # Process papers (LLM client passed in context)
 context = PipelineContext(metadata={"llm_client": llm_client})
 papers = [Paper(arxiv_id="2301.00001", ...)]
-overviews = await pipeline.process(papers, context)
+summaries = await pipeline.execute(papers, context)
 ```
 
-### GraphContextEnrichmentStage for Citation Network Analysis
+### Default Pipeline
 
-The GraphContextEnrichmentStage enriches paper overviews with insights from the citation network and concept graph:
-
-**What it does:**
-1. Fetches citation networks from ArangoDB (papers cited, papers citing this work)
-2. Retrieves related papers by concepts and authors
-3. Uses LLM to analyze graph patterns and extract insights
-4. Updates the overview with graph-informed metadata
-5. Creates new graph edges based on discovered relationships
-
-**Graph insights extracted:**
-- Influential citations and why they matter
-- Citation patterns (e.g., converging research lines)
-- Research lineage and positioning
-- Novel concepts introduced
-- Concept relationships and combinations
-- Missing important concepts
-- Research gaps and potential impact
-- Related works that should be connected
+The system provides a default pipeline (`default.py`) that processes papers through multiple parallel paths:
 
 ```python
-from src.pipeline.stages.graph_context_enrichment import GraphContextEnrichmentStage
-from src.storage.arangodb_store import ArangoDBGraphStore
+from src.pipeline import create_default_pipeline
 
-# Initialize graph store
-graph_store = ArangoDBGraphStore(graph_config)
-
-# Create enrichment stage
-enrich_stage = GraphContextEnrichmentStage(
-    graph_store=graph_store,  # Optional, can be in context
-    model="gpt-4o-mini",
-    temperature=0.2,
-    max_tokens=2000,
-    citation_depth=2,  # How deep to traverse citations
-    max_related_papers=20,
-    name="GraphEnrichment"
+# Create default pipeline with three parallel paths
+pipeline = create_default_pipeline(
+    llm_client=llm_client,
+    data_repository=data_repository
 )
 
-# Use in pipeline (after AnalyzeStage, before or after chunking)
-pipeline = (
-    PipelineBuilder()
-    .add(FetchArxivStage())
-    .add(AnalyzeStage())  # Create initial overview
-    .add(GraphContextEnrichmentStage())  # Enrich with graph context
-    .add(ChunkStage())
-    .add(EmbedStage(llm_client))
-    .add(IngestStage(data_repository))
-    .build()
-)
-
-# Process with both LLM and graph store in context
-context = PipelineContext(metadata={
-    "llm_client": llm_client,
-    "graph_store": graph_store
-})
-papers = [Paper(arxiv_id="2301.00001", ...)]
-enriched = await pipeline.process(papers, context)
-```
-
-### FetchArxivStage for Paper Retrieval
-
-```python
-from src.pipeline.stages.fetch_arxiv import FetchArxivStage
-from src.fetchers.arxiv_fetcher import ArxivFetcher
-from src.storage.pdf_storage import PDFStorage
-
-# Create fetcher and storage
-fetcher = ArxivFetcher()
-pdf_storage = PDFStorage(base_dir="data/pdfs")
-
-# Create fetch stage
-fetch_stage = FetchArxivStage(
-    fetcher=fetcher,
-    pdf_storage=pdf_storage,
-    name="ArxivFetcher"
-)
-
-# Use in pipeline to fetch papers by ID
-arxiv_ids = ["2301.00001", "2301.00002"]
-papers = await fetch_stage.process_ids(arxiv_ids)
+# Default pipeline structure:
+# Fork into 3 paths:
+#   1. Chunk → Embed → Ingest (detailed search)
+#   2. Summary → Embed → Ingest (paper-level search)
+#   3. Entity/Concept/Reference/Dataset/Code Extraction → GraphIngest (knowledge graph)
 ```
 
 ## Document Types
@@ -272,60 +259,39 @@ class Paper(Document):
     pdf_path: Optional[str]  # Local path to PDF when fetched
 ```
 
-Supporting data classes:
-- **CodeLink**: Repository URLs and code resources
-- **DatasetLink**: Dataset references with platform information
-- **Reference**: Bibliographic citations with ArXiv/DOI identifiers
+### Summary (`src/types/summary.py`)
 
-### PaperOverview (`src/types/documents/overview.py`)
-
-Generated by **AnalyzeStage** via LLM analysis of Paper documents. Contains structured research metadata:
+Generated by **SummaryStage** via LLM analysis of Paper documents. Contains paper metadata and structured summary for paper-level search:
 
 ```python
 @dataclass
-class PaperOverview(Document):
-    # Core metadata
+class Summary(Document):
+    # Paper metadata
     title: str
     authors: List[str]
-    publication_date: Optional[str]
-    arxiv_id: Optional[str]
-    doi: Optional[str]
     categories: List[str]
+    arxiv_id: Optional[str]
+    url: Optional[str]
+    published_date: Optional[str]
+    pdf_path: Optional[str]
 
-    # Content analysis
+    # Summary fields (LLM-generated)
     abstract: str
-    tldr: str
-    key_concepts: List[str]
-    main_contributions: List[str]
-
-    # Technical details
-    methodology: str
-    datasets_used: List[str]
-    models_architectures: List[str]
-    evaluation_metrics: List[str]
-    results_summary: str
-
-    # Relationships
-    related_works: List[str]
-    citations_to: List[str]
-    builds_upon: List[str]
-
-    # Resources
-    code_repositories: List[str]
-    supplementary_materials: List[str]
-
-    # Impact metrics
-    novelty_score: Optional[float]
-    reproducibility_score: Optional[float]
-    practical_applicability: Optional[float]
-    confidence_score: Optional[float]
-    clarity_score: Optional[float]
-
-    # Metadata
-    extraction_timestamp: str
-    llm_model_used: str
-    prompt_version: str
+    problem_statement: str
+    approach: str
+    main_results: str
+    limitations: str
 ```
+
+### Entity Types
+
+Supporting entity types extracted by pipeline stages:
+
+- **Reference** (`src/types/reference.py`): Bibliographic citations with title, authors, year, venue, ArXiv ID, DOI, URL
+- **SourceCode** (`src/types/source_code.py`): Code implementation references with URL, language, description, repository type
+- **Dataset** (`src/types/dataset.py`): Dataset references with name, description, URL, license, labeled flag
+- **Concept** (`src/types/concept.py`): Technical concepts with label, description, type, context, related concepts
+- **Entity** (`src/types/entity.py`): Named entities with name, type (author, organization, tool, etc.), description
 
 ## Stage Implementation Guide
 
@@ -406,8 +372,10 @@ if context:
 
 ### Performance Considerations
 
-- **ParallelStage** uses `asyncio.gather()` for concurrent execution
-- **LambdaStage** supports batch processing with configurable batch size
+- **ParallelStage** uses `asyncio.gather()` for concurrent execution (note: missing asyncio import in current implementation)
+- **ForkStage** executes paths in parallel using `asyncio.gather()`
+- **LambdaStage** supports batch processing with configurable batch size and optional parallel execution
+- **IngestStage** uses upsert for idempotent operations - documents can be reprocessed without creating duplicates
 - All stages are async-first for optimal I/O handling
 
 ### Stage Lifecycle
@@ -418,40 +386,66 @@ if context:
 
 ## Common Patterns
 
+### LLM-Based Extraction Stages
+
+All extraction stages (Reference, Code, Dataset, Concept, Entity) use LLM structured output:
+
+1. **Load prompt template** from `src/prompts/`
+2. **Format prompt** with paper text
+3. **Call LLM** with structured output configuration (Pydantic models)
+4. **Extract entities** from structured response
+5. **Store in context** for downstream stages (e.g., GraphIngestStage)
+
+**Key features:**
+- Uses `complete_structured()` with Pydantic schema models
+- Configurable model and temperature
+- LLM client passed via pipeline context
+- Results stored in context's `stage_outputs`
+- Supports retry logic via `StructuredOutputConfig`
+
 ### Reference Extraction
-- Identifies ArXiv IDs (pattern: `\d{4}\.\d{4,5}`)
-- Extracts DOIs (pattern: `10.\d{4,}/...`)
-- Parses bibliographic citations in multiple formats
-- Detects reference sections in papers
+- Uses LLM to parse reference sections
+- Finds reference sections via regex patterns
+- Extracts: title, authors, year, venue, ArXiv ID, DOI, URL
+- Associates references with source paper
 
 ### Code Repository Detection
-- GitHub/GitLab/Bitbucket repositories
-- Google Colab notebooks
-- HuggingFace models/spaces
-- Papers with Code links
-- Framework-specific implementations (PyTorch, TensorFlow, etc.)
+- Uses LLM to identify code implementations
+- Extracts: URL, language, description, repository type
+- Identifies: GitHub, GitLab, HuggingFace, Colab, Papers with Code
 
 ### Dataset Identification
-- Known ML/AI datasets (ImageNet, COCO, etc.)
-- Dataset platforms (Kaggle, HuggingFace, Zenodo)
-- Custom dataset mentions in context
-- Dataset URLs and download links
+- Uses LLM to find dataset mentions
+- Extracts: name, description, URL, license, labeled flag
+- Identifies known datasets and custom datasets
 
-### Entity Extraction for Knowledge Graphs
-- Authors (from Paper.authors field)
-- Technical concepts and methods (transformers, CNNs, etc.)
-- Organizations (universities, research labs)
-- Software tools (PyTorch, TensorFlow, etc.)
-- Pattern-based extraction with known concept dictionaries
-- Regex patterns for technical terms
+### Concept Extraction
+- Uses LLM to identify technical concepts
+- Extracts: label, description, type, context, related concepts
+- Creates concept-to-concept relationships
+
+### Entity Extraction
+- Uses LLM to extract named entities
+- Entity types: author, organization, tool, method, dataset
+- Extracts: name, type, description, context
 
 ### Knowledge Graph Ingestion
-- Paper nodes with full metadata
-- Author nodes with authorship edges
-- Concept nodes with reference edges
-- Citation edges from extracted references
-- Organization and tool relationships
+
+GraphIngestStage reads extraction results from context and builds graph:
+
+1. **Paper nodes** with full metadata
+2. **Author nodes** with authorship edges
+3. **Concept nodes** with reference edges and concept-to-concept relationships
+4. **Reference nodes** with citation edges
+5. **Dataset nodes** with usage edges
+6. **Source code nodes** with provides_code edges
+7. **Organization/tool nodes** as concepts with typed edges
+
+**Features:**
 - Automatic entity deduplication
+- Placeholder nodes for cited papers not yet in system
+- Complex relationship modeling
+- Stores extraction method metadata
 
 ## Configuration
 
@@ -468,3 +462,45 @@ Stages can accept configuration through:
 - Test both sync and async lambda functions
 - Verify proper error propagation
 - Test parallel stage exception handling
+
+## Available Stages Summary
+
+### Stage Types (Base Classes)
+
+Located in `stage_types/`:
+- **ConditionalStage**: Apply stage conditionally based on predicate
+- **ParallelStage**: Run multiple stages in parallel and combine results
+- **ForkStage**: Process through multiple independent pipeline paths in parallel
+- **LambdaStage**: Apply arbitrary sync/async functions to documents
+
+### Processing Stages
+
+Located in `stages/`:
+
+**Vector Database Stages:**
+- **ChunkStage**: Split documents into chunks using TextChunker
+- **EmbedStage**: Generate embeddings using LLM client
+- **IngestStage**: Store documents in vector database (idempotent upsert)
+
+**Summary Generation:**
+- **SummaryStage**: Create Summary documents with LLM-generated structured summaries
+
+**Extraction Stages (LLM-powered):**
+- **ReferenceExtractionStage**: Extract bibliographic references
+- **CodeExtractionStage**: Identify code repositories and implementations
+- **DatasetExtractionStage**: Extract dataset references
+- **ConceptExtractionStage**: Extract technical concepts with relationships
+- **EntityExtractionStage**: Extract named entities (authors, orgs, tools)
+
+**Knowledge Graph Stage:**
+- **GraphIngestStage**: Build knowledge graph in ArangoDB from extracted entities
+
+### Default Pipeline
+
+The `create_default_pipeline()` function in `default.py` creates a ForkStage with three parallel paths:
+
+1. **Detailed Search Path**: Chunk → Embed → Ingest
+2. **Paper-Level Search Path**: Summary → Embed → Ingest
+3. **Knowledge Graph Path**: Entity → Concept → Reference → Dataset → Code → GraphIngest
+
+This enables efficient multi-modal search and knowledge graph construction in a single pipeline execution.

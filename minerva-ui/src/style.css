@@ -21,6 +21,17 @@ body {
   flex-direction: column;
 }
 
+/* Alpine.js cloak - hide elements until Alpine is loaded */
+[x-cloak] {
+  display: none !important;
+}
+
+/* Prevent text selection during resize */
+body.resizing-chat {
+  cursor: col-resize !important;
+  user-select: none;
+}
+
 .fade-in {
   animation: fadeIn 0.3s ease-in;
 }
@@ -152,3 +163,35 @@ body {
 .prose h2 { font-size: 1.125em; }
 .prose h3 { font-size: 1em; }
 .prose h4 { font-size: 0.875em; }
+
+/* Thinking indicator animation */
+.thinking-animation {
+  display: inline-flex;
+  gap: 2px;
+}
+
+.thinking-animation span {
+  animation: thinkingDot 1.4s infinite;
+  opacity: 0;
+}
+
+.thinking-animation span:nth-child(1) {
+  animation-delay: 0s;
+}
+
+.thinking-animation span:nth-child(2) {
+  animation-delay: 0.2s;
+}
+
+.thinking-animation span:nth-child(3) {
+  animation-delay: 0.4s;
+}
+
+@keyframes thinkingDot {
+  0%, 20%, 100% {
+    opacity: 0;
+  }
+  50% {
+    opacity: 1;
+  }
+}

@@ -1,5 +1,5 @@
-# Use Alpine-based Python image
-FROM python:3.13-alpine
+# Use Debian-based Python image (Alpine doesn't have onnxruntime wheels)
+FROM python:3.13-slim
 
 # Install uv
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
@@ -8,24 +8,25 @@ COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 WORKDIR /app
 
 # Install system dependencies required for Python packages
-RUN apk add --no-cache \
+RUN apt-get update && apt-get install -y --no-install-recommends \
     gcc \
-    musl-dev \
+    g++ \
     libffi-dev \
-    openssl-dev \
+    libssl-dev \
     cargo \
-    rust \
-    mupdf-dev \
-    freetype-dev \
-    harfbuzz-dev \
-    jpeg-dev \
-    openjpeg-dev \
-    jbig2dec-dev \
-    gumbo-parser-dev
+    rustc \
+    libmupdf-dev \
+    libfreetype6-dev \
+    libharfbuzz-dev \
+    libjpeg-dev \
+    libopenjp2-7-dev \
+    libjbig2dec0-dev \
+    && rm -rf /var/lib/apt/lists/*
 
 # Copy dependency files
 COPY pyproject.toml .
 COPY .python-version .
+COPY uv.lock .
 
 # Install dependencies using uv
 RUN uv sync --frozen --no-dev

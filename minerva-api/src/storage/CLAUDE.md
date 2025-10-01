@@ -8,30 +8,32 @@ The storage module implements a complete RAG (Retrieval-Augmented Generation) pi
 
 ```
 PDF → PDFExtractor → Document → TextChunker → Chunks → DocumentEmbedder → ChromaDBStore → Vector DB
+                                                                             ↓
+                                                                    ArangoDBGraphStore → Knowledge Graph
 ```
 
 ## Core Components
 
 ### PDFExtractor (`pdf_extractor.py`)
 
-Extracts structured content from PDF files while preserving semantic structure.
+Extracts plain text from PDF files with minimal sanitization.
 
 **Key Features:**
-- Section classification (abstract, introduction, conclusion, etc.)
-- Formatting preservation (font size, bounding boxes)
-- Metadata extraction with content-based fallbacks
-- Structured markdown-like output
+- Simple text extraction from all pages
+- Metadata extraction from PDF properties
+- Basic text cleaning (whitespace normalization)
+- No section classification (plain text output)
 
 **Usage:**
 ```python
-extractor = PDFExtractor(config)
+extractor = PDFExtractor()
 document = extractor.extract_from_file("paper.pdf")
 ```
 
 **Important Methods:**
 - `extract_from_file()`: Main extraction entry point
-- `_classify_section()`: Identifies section types using patterns and formatting
-- `_build_structured_content()`: Assembles final structured document
+- `_extract_metadata()`: Extracts PDF metadata (title, author, etc.)
+- `_extract_text()`: Extracts plain text from all pages with sanitization
 
 ### TextChunker (`text_chunker.py`)
 
@@ -106,43 +108,52 @@ Unified PDF storage manager with deduplication and organization.
 
 **Key Features:**
 - Content-based deduplication using SHA256 hashing
-- Automatic file organization and naming
-- Hash-to-filename mapping for retrieval
-- Support for both path and bytes input
+- Organized subdirectories for different sources (arxiv/, uploads/)
+- Hash-to-filename mapping for deduplication tracking
+- Automatic file versioning for same-name different-content files
+- Metadata tracking for stored files
 
 **Usage:**
 ```python
-pdf_storage = PDFStorage(base_dir="data/pdfs")
+pdf_storage = PDFStorage(base_path="./data/pdfs")
 
-# Store PDF from path
-stored_path = pdf_storage.store_pdf(
-    pdf_path="/path/to/paper.pdf",
-    arxiv_id="2301.00001"  # Optional identifier
-)
-
-# Store PDF from bytes
-stored_path = pdf_storage.store_pdf_bytes(
-    pdf_bytes=pdf_data,
+# Store ArXiv PDF with deduplication
+stored_path, file_hash, is_duplicate = pdf_storage.store_arxiv_pdf(
+    source_path=Path("/path/to/paper.pdf"),
     arxiv_id="2301.00001"
 )
 
-# Retrieve by hash
-pdf_path = pdf_storage.get_pdf_path(content_hash="abc123...")
+# Store uploaded PDF with deduplication
+stored_path, file_hash, is_duplicate = pdf_storage.store_upload_pdf(
+    source_path=Path("/path/to/uploaded.pdf"),
+    filename="my_paper.pdf"
+)
+
+# Find existing file by hash
+existing_path = pdf_storage.find_by_hash(file_hash)
+
+# Compute file hash
+file_hash = pdf_storage.compute_file_hash(Path("/path/to/file.pdf"))
 ```
 
 **Storage Structure:**
 ```
 data/pdfs/
-├── 2301.00001.pdf
-├── 2301.00002.pdf
+├── arxiv/
+│   ├── 2301.00001.pdf
+│   └── 2301.00002.pdf
+├── uploads/
+│   ├── my_paper.pdf
+│   └── another_paper_v1.pdf
 └── .hash_map.json  # Maps content hashes to filenames
 ```
 
 **Important Methods:**
-- `store_pdf()`: Store PDF from file path with deduplication
-- `store_pdf_bytes()`: Store PDF from bytes
-- `get_pdf_path()`: Retrieve PDF path by content hash
-- `_compute_hash()`: Calculate SHA256 hash for deduplication
+- `store_arxiv_pdf()`: Store ArXiv PDF with deduplication (returns path, hash, is_duplicate)
+- `store_upload_pdf()`: Store uploaded PDF with deduplication (returns path, hash, is_duplicate)
+- `compute_file_hash()`: Calculate SHA256 hash for a file
+- `find_by_hash()`: Find existing file by content hash
+- `_load_hash_map()` / `_save_hash_map()`: Manage deduplication tracking
 
 ### ArangoDBGraphStore (`arangodb_store.py`)
 
@@ -161,13 +172,22 @@ Graph database implementation for knowledge graph management using ArangoDB.
 Collections (Nodes):
 - papers: Paper documents with metadata
 - authors: Author entities
-- concepts: Technical concepts/topics
+- concepts: Technical concepts with label, description, type, context
+- references: Bibliographic citations
+- datasets: Research datasets
+- source_code: Code repositories and implementations
 
 Edge Collections:
 - cites: Citation relationships (paper → paper)
 - authored_by: Authorship (paper → author)
 - references_concept: Concept associations (paper → concept)
-- related_to: Related papers (paper → paper)
+- related_to: General paper-to-paper relationships
+- uses_dataset: Paper-to-dataset usage
+- provides_code: Paper-to-source code
+- concept_related: Concept-to-concept relationships
+- contradicts: Paper-to-paper contradictions/refutations
+- builds_upon: Paper-to-paper extensions/improvements
+- cites_reference: Paper-to-reference citations
 ```
 
 **Usage:**
@@ -204,14 +224,48 @@ path = graph_store.find_citation_path("2301.00001", "2301.00002")
 ```
 
 **Important Methods:**
-- `connect()`: Establish database connection
-- `ensure_collections()`: Create graph schema
-- `insert_paper()`: Add paper node with all relationships
-- `get_citations()`: Retrieve papers cited by a paper
+
+*Connection & Initialization:*
+- `_connect()`: Establish database connection
+- `_initialize_graph()`: Create graph schema with all collections and edge definitions
+
+*Node Insertion (all idempotent):*
+- `insert_paper()`: Add/update paper node (detects and upgrades placeholders)
+- `insert_author()`: Add/get author node
+- `insert_concept()`: Add/update concept node with full metadata
+- `insert_reference()`: Add/get reference node
+- `insert_dataset()`: Add/update dataset node
+- `insert_source_code()`: Add/get source code node
+
+*Edge Creation (all idempotent):*
+- `create_citation_edge()`: Create paper→paper citation (auto-creates placeholder)
+- `create_authorship_edge()`: Create paper→author authorship
+- `create_concept_edge()`: Create paper→concept reference
+- `create_dataset_edge()`: Create paper→dataset usage
+- `create_code_edge()`: Create paper→code provision
+- `create_concept_relation_edge()`: Create concept→concept relationship
+- `create_paper_relation_edge()`: Create paper→paper relationship (contradicts/builds_upon)
+- `create_reference_edge()`: Create paper→reference citation
+
+*Graph Operations:*
+- `build_citation_network()`: Build basic network (paper + authors, returns stats)
+- `get_paper()` / `get_paper_by_id()`: Retrieve paper by key or ArXiv ID
+- `get_citations_for_paper()`: Get citations (inbound or outbound)
+- `get_papers_by_title_substring()`: Search papers by title
 - `get_papers_by_author()`: Find papers by author
-- `get_papers_by_concept()`: Find papers by concept/topic
-- `find_citation_path()`: Find shortest path between papers
-- `get_related_papers()`: Find related papers by multiple criteria
+- `get_papers_by_concept()`: Find papers referencing a concept
+- `get_papers_by_dataset()`: Find papers using a dataset
+- `find_citation_path()`: Find citation paths between papers
+- `get_related_papers()`: Find related papers by co-citation/bibliographic coupling
+- `get_papers_contradicting()`: Get contradicting/refuting papers
+- `get_papers_building_upon()`: Get papers with build-upon relationships
+- `get_paper_datasets()`: Get all datasets used by a paper
+- `get_paper_code()`: Get all code repositories for a paper
+- `get_paper_references()`: Get all bibliographic references
+- `get_concept_relationships()`: Get concepts related to a concept
+- `get_concept_graph()`: Get full concept graph for a paper
+- `search_concepts()`: Search concepts by name (partial match)
+- `close()`: Close database connection
 
 ## Data Models
 
@@ -225,16 +279,7 @@ class Document:
     embedding: Optional[List[float]]  # Vector representation
 ```
 
-### PageSection
-```python
-@dataclass
-class PageSection:
-    text: str                         # Section text
-    page_num: int                     # Page number
-    bbox: Optional[Tuple[...]]        # Bounding box
-    font_size: Optional[float]        # Font metrics
-    section_type: str                 # Classification
-```
+**Note:** The storage module works with base `Document` objects. For Paper-specific fields, see `src/types/paper.py`. Paper objects are serialized into Document format via `to_dict()` method before storage in ChromaDB.
 
 ### SearchResult
 ```python
@@ -264,7 +309,7 @@ All components use Pydantic-based configuration from `src/config.py`:
 ### EmbeddingConfig
 - `model`: Embedding model name
 - `batch_size`: Processing batch size
-- `embedding_dim`: Vector dimensions
+- `dimensions`: Vector dimensions (optional)
 
 ## Design Patterns
 
@@ -360,9 +405,10 @@ for result in results:
 
 ## Dependencies
 
-- **PyMuPDF**: PDF processing
+- **PyMuPDF (fitz)**: PDF processing
 - **LangChain**: Text splitting utilities
 - **ChromaDB**: Vector database
+- **ArangoDB (python-arango)**: Graph database
 - **Pydantic**: Configuration and validation
 - **tiktoken**: Token counting
 
@@ -374,3 +420,9 @@ for result in results:
 - Handle edge cases (empty documents, missing embeddings)
 - Configure appropriate chunk sizes for your use case
 - Consider memory usage with large batch sizes
+- **All graph insert/edge methods are idempotent** - safe to call multiple times
+- **PDFExtractor produces plain text** - no section classification or structured output
+- **PDFStorage uses subdirectories** - arxiv/ and uploads/ for organization
+- **ChromaDB metadata serialization** - Complex types are JSON-encoded with `__json__` prefix
+- **ArangoDB placeholder nodes** - Citations can create placeholder nodes that are upgraded later
+- **Close connections on shutdown** - Both ChromaDBStore and ArangoDBGraphStore have `close()` methods

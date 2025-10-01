@@ -4,7 +4,16 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-This is a FastAPI-based RAG (Retrieval-Augmented Generation) service for processing ArXiv academic papers. It provides REST APIs for document storage, management, and conversational interaction with indexed documents. The system extracts content from PDFs, chunks text, generates embeddings, and stores them in a vector database for semantic search and retrieval.
+This is a FastAPI-based RAG (Retrieval-Augmented Generation) service for processing ArXiv academic papers with advanced knowledge graph and hybrid search capabilities. It provides REST APIs for document storage, management, and conversational interaction with indexed documents. The system extracts content from PDFs, chunks text, generates embeddings, stores them in a vector database, builds citation networks in a knowledge graph, and enables intelligent hybrid search combining semantic similarity with graph relationships.
+
+**For detailed module-specific documentation, see:**
+- Storage: `src/storage/CLAUDE.md` - Vector DB, graph DB, PDF storage, extraction
+- Pipeline: `src/pipeline/CLAUDE.md` - Processing stages, pipelines, entity extraction
+- Search: `src/search/CLAUDE.md` - Hybrid search, query expansion, fusion algorithms
+- Clients: `src/clients/CLAUDE.md` - LLM providers, embeddings, structured output
+- Chat: `src/chat/CLAUDE.md` - Conversational RAG, agent loop, tool execution
+- Tools: `src/tools/CLAUDE.md` - 15 tools for vector store, graph, and external operations
+- API: `src/api/CLAUDE.md` - REST endpoints, middleware, services
 
 ## Development Commands
 
@@ -40,82 +49,131 @@ uv run pytest tests/storage/ -v
 
 ## Architecture
 
-The system is built around multiple architectural patterns:
+The system is built around multiple integrated architectural patterns:
 
 ### 1. Storage Engine (RAG Pipeline)
 ```
 PDF → PDFExtractor → TextChunker → DocumentEmbedder → ChromaDBStore → Vector DB
+                                                           ↓
+                                                    ArangoDBGraphStore → Knowledge Graph
 ```
 
-### 2. Processing Pipeline (Document Enrichment)
+### 2. Hybrid Search System (Intelligent Retrieval)
 ```
-Documents → ReferenceExtraction → CodeExtraction → DatasetExtraction → Storage
+User Query
+    ↓
+QueryExpansionService (LLM-based multi-query generation)
+    ↓
+QueryClassifier (semantic/relational/hybrid routing)
+    ↓
+Parallel Execution:
+    ├─→ Vector Search (ChromaDB)
+    └─→ Graph Search (ArangoDB - citations, concepts, authors)
+    ↓
+ResultFusion (RRF or Weighted)
+    ↓
+Quality Filtering (bibliography detection)
+    ↓
+Ranked Results with Source Attribution
 ```
 
-### 3. Analysis Pipeline (Paper Understanding)
+### 3. Processing Pipeline (Document Enrichment)
 ```
-Paper → AnalyzeStage (LLM Analysis) → PaperOverview (Structured Metadata)
-```
-
-### 4. Fetching Pipeline (ArXiv Integration)
-```
-ArXiv API → FetchArxivStage → PDF Download → PDFStorage → Pipeline Processing
+Paper → ForkStage (3 parallel paths):
+    ├─→ Path 1: Chunk → Embed → Ingest (detailed search)
+    ├─→ Path 2: Summary → Embed → Ingest (paper-level search)
+    └─→ Path 3: Entity/Concept/Reference/Dataset/Code Extraction → GraphIngest
 ```
 
-### 5. Knowledge Graph Pipeline (Graph Construction)
+### 4. Analysis Pipeline (Paper Understanding)
 ```
-Paper → EntityExtractionStage → GraphIngestStage → ArangoDBGraphStore → Knowledge Graph
+Paper → SummaryStage (LLM Analysis) → Summary (Structured Metadata)
+```
+
+### 5. Fetching Pipeline (ArXiv Integration)
+```
+ArXiv API → FetchArxivStage → PDF Download → PDFStorage → Default Pipeline Processing
+```
+
+### 6. Conversational AI (Agent-Based Chat)
+```
+User Query → ConversationService
+    ↓
+Hybrid Search for Context Retrieval
+    ↓
+Token-Budgeted Context Window Construction
+    ↓
+Agent Loop (if tools enabled):
+    ├─→ LLM with Tool Schemas
+    ├─→ Tool Execution via ToolRegistry (15 tools)
+    ├─→ Result Feedback to LLM
+    └─→ Iterate until completion or max iterations
+    ↓
+Final Response with Sources and Token Stats
 ```
 
 ### Core Components
 
-#### Storage Module (`src/storage/`)
-- **PDFExtractor**: Extracts structured content from PDFs with section classification
-- **TextChunker**: Splits documents using various strategies (recursive, semantic, token-based)
-- **DocumentEmbedder**: Generates embeddings via multiple LLM providers
-- **ChromaDBStore**: Manages vector storage and retrieval
-- **PDFStorage**: Unified PDF storage with deduplication and hash-based organization
-- **ArangoDBGraphStore**: Knowledge graph management with citation networks, author relationships, and concept associations
+#### Storage Module (`src/storage/`) - See `src/storage/CLAUDE.md`
+- **PDFExtractor**: Plain text extraction from PDFs with metadata
+- **TextChunker**: 3 strategies (recursive, semantic, token-based) with configurable sizes/overlaps
+- **DocumentEmbedder**: Multi-provider embeddings with batch processing and token tracking
+- **ChromaDBStore**: Vector DB with repository pattern, multiple distance metrics, metadata filtering
+- **PDFStorage**: Content-based deduplication (SHA256), organized subdirectories (arxiv/, uploads/)
+- **ArangoDBGraphStore**: Knowledge graph with 6 node types, 11 edge types, citation networks, concept relationships
 
-#### Fetchers Module (`src/fetchers/`)
-- **ArxivFetcher**: Downloads papers from ArXiv API
-- Supports search by ID, author, title, category, keywords
-- Automatic PDF download and caching
-- Rate limiting and retry logic
+#### Search Module (`src/search/`) - See `src/search/CLAUDE.md`
+- **HybridSearchService**: Main service combining vector + graph with query expansion and fusion
+- **QueryExpansionService**: LLM-powered multi-query generation with weights and reasoning
+- **QueryClassifier**: Automatic routing (semantic/relational/hybrid) via keyword and pattern matching
+- **ResultFusion**: RRF (Reciprocal Rank Fusion) and weighted fusion algorithms
+- **Quality Filtering**: Bibliography detection, substantive content checks, reference density analysis
+- **Title Matching**: Graph search supports paper identification by quoted titles and paper mentions
 
-#### Pipeline System (`src/pipeline/`)
-- **Pipeline**: Orchestrates sequential processing stages
-- **PipelineStage**: Base class for processing stages
-- **PipelineBuilder**: Fluent builder for pipeline construction
-- **FetchArxivStage**: Downloads papers from ArXiv with PDF storage
-- **ChunkStage**: Splits documents into chunks for processing
-- **EmbedStage**: Generates embeddings for documents
-- **IngestStage**: Stores documents in vector database (assumes documents are chunked and embedded)
-- **AnalyzeStage**: Uses LLMs to generate structured PaperOverview from Paper documents
-- **Specialized extraction stages**: References, code links, and dataset extraction
+#### Pipeline System (`src/pipeline/`) - See `src/pipeline/CLAUDE.md`
+- **Pipeline**: Sequential stage orchestration with context sharing
+- **Stage Types**: ConditionalStage, ParallelStage, ForkStage, LambdaStage for complex workflows
+- **Processing Stages**: ChunkStage, EmbedStage, IngestStage (idempotent upsert), SummaryStage
+- **Extraction Stages**: ReferenceExtractionStage, CodeExtractionStage, DatasetExtractionStage, ConceptExtractionStage, EntityExtractionStage (all LLM-powered with structured output)
+- **Graph Stages**: GraphIngestStage builds citation networks, concept graphs, author relationships
+- **Default Pipeline**: ForkStage with 3 parallel paths (chunks, summaries, knowledge graph)
 
-#### LLM Clients (`src/clients/`)
-- Multi-provider support (OpenAI, Anthropic, Google, Cohere, Azure, etc.)
-- Unified interface via base client abstraction
-- LiteLLM integration for provider compatibility
+#### LLM Clients (`src/clients/`) - See `src/clients/CLAUDE.md`
+- **BaseLLMClient**: LiteLLM-based foundation with complete(), complete_structured(), embed()
+- **Provider Support**: 15+ providers (OpenAI, Anthropic, Google, Cohere, Azure, Bedrock, Vertex, Groq, DeepSeek, Mistral, Together, Replicate, HuggingFace, Ollama, LMStudio, LlamaCpp, OpenAI Compatible)
+- **Structured Output**: Pydantic schema-based with automatic retry on validation errors (max 3 retries)
+- **Tool Calling**: Extracts tool_calls from responses with id, type, function details
+- **Factory Pattern**: Automatic provider detection from URLs, environment variables, or explicit config
+- **LocalLLMClient**: Dynamic model discovery for Ollama with list_available_models()
 
-#### API Server (`src/api/`)
-- FastAPI-based REST endpoints
-- Document upload and management
-- Conversational query interface
-- Search and retrieval operations
-- Middleware for logging, CORS, and request tracking
+#### Chat Module (`src/chat/`) - See `src/chat/CLAUDE.md`
+- **ConversationService**: Stateless RAG with hybrid search integration and optional agent loop
+- **Stateless Architecture**: Client manages full conversation history, no server-side persistence
+- **Agent Loop**: Iterative tool execution with ToolRegistry (max 10 iterations default)
+- **Focus Document**: Optional 1.3x relevance boost for chunks from specific paper
+- **Token Management**: Token-budgeted context window with tiktoken, configurable max (3000 default)
+- **Context Builder**: Multi-strategy context formatting with document truncation
+- **Source Attribution**: Tracks vector rank, graph rank, fusion source, relevance scores
 
-#### Tools Module (`src/tools/`)
-- **Tool Registry**: Dynamic tool discovery and registration
-- **Base Tool Framework**: Abstract base for creating new tools
-- **Vector Store Tools** (5): SearchTool, GetDocumentTool, ListDocumentsTool, MetadataSearchTool, UpdateDocumentTool
-- **Knowledge Graph Tools** (5): GetCitationsTool, GetRelatedPapersTool, FindCitationPathTool, GetConceptPapersTool, GetPapersByAuthorTool
-- **External Tools** (2): FetchPaperTool, WebSearchTool
-- JSON Schema generation for LLM function calling
-- **FULLY INTEGRATED** with chat service for agentic workflows
-- Agent loop implementation with tool execution and result feedback
-- Configurable via `config.tools.enabled` (default: disabled)
+#### Tools Module (`src/tools/`) - See `src/tools/CLAUDE.md`
+- **Tool Registry**: Central management with automatic initialization and dynamic tool execution
+- **15 Tools Total**:
+  - Vector Store (5): SearchTool (hybrid search integration), GetDocumentTool, ListDocumentsTool, MetadataSearchTool, UpdateDocumentTool
+  - Knowledge Graph (8): GetCitationsTool, GetRelatedPapersTool, FindCitationPathTool, GetConceptPapersTool, GetPapersByAuthorTool, GetConceptGraphTool, GetPaperResourcesTool, GetDatasetPapersTool
+  - External (2): FetchPaperTool, WebSearchTool
+- **Parameter Validation**: Type checking, range validation, length validation, enum validation
+- **JSON Schema**: OpenAI function calling compatible schemas for all tools
+- **Paper ID Normalization**: Automatic handling of _summary suffix for graph queries
+- **Configurable**: `config.tools.enabled = True` (default), `max_iterations = 10`, `parallel_execution = False`
+
+#### API Server (`src/api/`) - See `src/api/CLAUDE.md`
+- **REST Endpoints**: Document CRUD, ArXiv fetching, search, chat (all under `/api/`)
+- **Middleware Stack**: CORS, GZIP compression, request ID tracking, logging, global exception handling
+- **Services**: DocumentService (CRUD + pipeline), SearchService (hybrid search wrapper)
+- **PDF Storage Integration**: Upload with permanent storage, deduplication, PDF retrieval endpoint
+- **Stateless Chat**: All chat endpoints require full conversation history from client
+- **Health Checks**: `/api/health` checks ChromaDB and LLM connectivity
+- **Batch Operations**: Parallel processing via asyncio.gather() for multiple documents/papers
 
 ### Data Flow
 
@@ -200,49 +258,175 @@ Configuration loads from (in precedence order):
 
 ## API Endpoints
 
-### Document Management
-- `POST /documents/upload`: Upload PDF documents
-- `GET /documents`: List all documents
-- `GET /documents/{id}`: Get specific document
-- `DELETE /documents/{id}`: Delete document
+All endpoints are under `/api/` prefix. See `src/api/CLAUDE.md` for complete details.
 
-### ArXiv Integration
-- `POST /arxiv/fetch`: Fetch single paper by ArXiv ID
-- `POST /arxiv/search`: Search and fetch papers from ArXiv
-- `POST /arxiv/batch`: Batch fetch multiple papers by IDs
+### Document Management (`/api/documents`)
+- `POST /api/documents/` - Create document with optional pipeline processing
+- `GET /api/documents/` - List documents (filters chunks, deduplicates by arxiv_id/filename)
+- `GET /api/documents/{id}` - Retrieve specific document
+- `PUT /api/documents/{id}` - Update document
+- `DELETE /api/documents/{id}` - Delete document
+- `POST /api/documents/batch` - Batch create multiple documents
+- `POST /api/documents/upload` - Upload PDF with permanent storage and processing
+- `GET /api/documents/{id}/pdf` - Retrieve stored PDF file for rendering
 
-### Search & Retrieval
-- `POST /api/documents/` (with SearchRequest): Semantic search across documents
+### ArXiv Integration (`/api/documents/arxiv`)
+- `POST /api/documents/arxiv/{arxiv_id}` - Fetch single paper by ArXiv ID
+- `POST /api/documents/arxiv/search` - Search and fetch papers from ArXiv
+- `POST /api/documents/arxiv/batch` - Batch fetch multiple papers by IDs
 
-### Conversational Interface
-- `POST /api/chat`: Stateless chat with documents (client manages conversation history)
+### Search & Retrieval (`/api/documents`)
+- `POST /api/documents/search` - Hybrid search (vector + graph fusion with automatic query classification)
+- `POST /api/documents/search/metadata` - Metadata-based filtering
 
-## Current State
+### Conversational Interface (`/api/chat`)
+- `POST /api/chat/` - Chat with entire index (stateless, hybrid search, optional agent loop)
+- `POST /api/chat/filtered` - Chat with metadata-filtered documents
+- `POST /api/chat/paper/{arxiv_id}` - Chat about specific paper
 
-### Implemented
-- Core storage and processing modules
-- LLM client implementations for 15+ providers
-- Configuration system with validation
-- Pipeline framework with specialized stages
-- Document type definitions
-- Logging infrastructure with request tracking
-- FastAPI server with full middleware stack
-- API endpoints for document management, search, and chat
-- ArXiv paper fetching via official `arxiv` Python library
-- Automatic PDF download and caching from ArXiv
-- Pipeline stage for fetching papers (`FetchArxivStage`)
-- PDFStorage for unified PDF management
-- Stateless conversational chat system (client manages history)
-- AnalyzeStage for generating structured PaperOverview documents via LLM analysis
-- **Knowledge Graph System**:
-  - ArangoDBGraphStore for graph database management
-  - EntityExtractionStage for extracting authors, concepts, organizations
-  - GraphIngestStage for building citation networks and relationships
-  - Graph-based query capabilities (citations, related papers, citation paths)
-- **Tools Framework** (12 tools total):
-  - 5 Vector store tools (search, get, list, metadata search, update)
-  - 5 Knowledge graph tools (citations, related papers, paths, concepts, authors)
-  - 2 External tools (ArXiv fetch, web search)
-- **Agent loop with tool calling**: Full integration of tools with chat service
-- Tool execution with result feedback and iterative reasoning
-- Configurable tool system (enable/disable, max iterations)
+### Health
+- `GET /api/health` - Service health with dependency status (ChromaDB, LLM)
+
+## Current State & Key Features
+
+### Fully Implemented Systems
+
+**Storage & Retrieval**:
+- ✅ ChromaDB vector store with multiple distance metrics and metadata filtering
+- ✅ ArangoDB knowledge graph with 6 node types and 11 edge types
+- ✅ PDFStorage with SHA256 deduplication and organized subdirectories
+- ✅ Plain text PDF extraction with metadata
+- ✅ 3 chunking strategies (recursive, semantic, token-based)
+- ✅ Multi-provider embeddings (15+ LLM providers via LiteLLM)
+
+**Hybrid Search System**:
+- ✅ HybridSearchService combining vector + graph retrieval
+- ✅ QueryExpansionService with LLM-based multi-query generation
+- ✅ Automatic query classification (semantic/relational/hybrid)
+- ✅ Result fusion algorithms (RRF, weighted)
+- ✅ Quality filtering (bibliography detection, substantive content checks)
+- ✅ Title matching in graph queries (not just ArXiv IDs)
+- ✅ Parallel execution of vector and graph searches
+
+**Processing Pipeline**:
+- ✅ Pipeline framework with 4 stage types (Conditional, Parallel, Fork, Lambda)
+- ✅ Default 3-path fork: chunks, summaries, knowledge graph
+- ✅ 8 processing stages (Chunk, Embed, Ingest, Summary, 5 extraction stages)
+- ✅ LLM-powered extraction with structured output (references, code, datasets, concepts, entities)
+- ✅ GraphIngestStage for building citation networks and concept relationships
+- ✅ Idempotent upsert in IngestStage for safe reprocessing
+
+**LLM Integration**:
+- ✅ BaseLLMClient with complete(), complete_structured(), embed()
+- ✅ 15+ provider support (OpenAI, Anthropic, Google, Cohere, Azure, Bedrock, Vertex, Groq, DeepSeek, Mistral, Together, Replicate, HuggingFace, Ollama, LMStudio, LlamaCpp, OpenAI Compatible)
+- ✅ Structured output with Pydantic schemas and auto-retry on validation errors
+- ✅ Tool calling extraction from LLM responses
+- ✅ Factory pattern with automatic provider detection
+- ✅ Dynamic model discovery for Ollama
+
+**Conversational AI**:
+- ✅ Stateless ConversationService (client manages history)
+- ✅ Hybrid search integration for context retrieval
+- ✅ Token-budgeted context windows with tiktoken
+- ✅ Agent loop with iterative tool execution (max 10 iterations)
+- ✅ Focus document feature with 1.3x relevance boost
+- ✅ Source attribution (vector rank, graph rank, fusion source)
+
+**Tools Framework** (15 tools):
+- ✅ Vector Store (5): SearchTool, GetDocumentTool, ListDocumentsTool, MetadataSearchTool, UpdateDocumentTool
+- ✅ Knowledge Graph (8): GetCitationsTool, GetRelatedPapersTool, FindCitationPathTool, GetConceptPapersTool, GetPapersByAuthorTool, GetConceptGraphTool, GetPaperResourcesTool, GetDatasetPapersTool
+- ✅ External (2): FetchPaperTool, WebSearchTool
+- ✅ JSON schema generation for OpenAI function calling
+- ✅ Parameter validation (type, range, length, enum)
+- ✅ Full integration with chat service agent loop
+
+**REST API**:
+- ✅ FastAPI with complete middleware stack (CORS, compression, logging, request tracking)
+- ✅ Document CRUD operations with pipeline integration
+- ✅ ArXiv fetching endpoints (single, batch, search)
+- ✅ Hybrid search endpoint
+- ✅ Stateless chat endpoints (index, filtered, paper-specific)
+- ✅ PDF upload with permanent storage
+- ✅ PDF retrieval endpoint for rendering
+- ✅ Health checks for ChromaDB and LLM
+- ✅ Batch operations with parallel processing
+
+### Configuration
+- ✅ Pydantic-based configuration with validation
+- ✅ Environment variable support with `MINERVA_` prefix
+- ✅ JSON config file support
+- ✅ Multi-level precedence (env vars → config files → defaults)
+
+### Testing & Quality
+- ✅ Structured logging (INFO, DEBUG, TRACE) via Loguru
+- ✅ Request tracking with X-Request-ID
+- ✅ Global exception handling with structured ErrorResponse
+- ✅ Token usage tracking across all LLM operations
+
+## Important Implementation Notes & Gotchas
+
+### Critical Facts
+1. **UV Package Manager**: Use `uv run` for all commands, NOT `pip` or `python`
+   - Run bins: `uv run bin/script-name` (NOT `uv run python bin/script-name`)
+   - Run API: `uv run api`
+
+2. **Python Version**: Python 3.13 required (specified in `.python-version`)
+
+3. **ChromaDB Collection**: Default collection name is `arxiv_papers` (NOT "documents")
+   - Access via `config.vector_store.collection_name`
+
+4. **Environment Variables**: Prefix is `MINERVA_` with double underscores for nesting
+   - Example: `MINERVA_LLM__CLIENT__API_KEY`
+
+5. **Stateless Chat**: No server-side conversation history
+   - Client must send complete conversation history with each request
+   - Each request is independent
+
+6. **Tools Enabled by Default**: `config.tools.enabled = True` (max_iterations: 10)
+   - Agent loop runs when tools are enabled
+   - 15 tools available across vector store, graph, and external operations
+
+7. **PDF Storage**: Permanent storage in `data/pdfs/` with deduplication
+   - Organized into `arxiv/` and `uploads/` subdirectories
+   - SHA256 hashing prevents duplicates
+
+8. **Document Types**: All stored uniformly in ChromaDB as `Document`
+   - Paper-specific fields (arxiv_id, authors, categories) in metadata
+   - DocumentService creates Paper objects for pipeline compatibility
+   - After chunking, everything becomes Document with paper metadata
+
+### Common Mistakes to Avoid
+1. ❌ Running bins with `python`: Use `uv run bin/script-name`
+2. ❌ Looking for collection "documents": It's `arxiv_papers`
+3. ❌ Using wrong env prefix: Must be `MINERVA_`
+4. ❌ Expecting server-side chat history: It's stateless
+5. ❌ Assuming tools are disabled: They're enabled by default
+6. ❌ Not passing LLM client to pipeline: Required for extraction stages
+7. ❌ Forgetting graph_store in context: Required for graph stages
+
+### Module Documentation Map
+- **Storage**: `src/storage/CLAUDE.md` - Vector DB, graph DB, PDF storage, extraction (428 lines)
+- **Search**: `src/search/CLAUDE.md` - Hybrid search, query expansion, fusion (769 lines)
+- **Pipeline**: `src/pipeline/CLAUDE.md` - Processing stages, pipelines, entities (506 lines)
+- **Clients**: `src/clients/CLAUDE.md` - LLM providers, embeddings, structured output (351 lines)
+- **Chat**: `src/chat/CLAUDE.md` - Conversational RAG, agent loop, tools (543 lines)
+- **Tools**: `src/tools/CLAUDE.md` - 15 tools, registry, schemas (528 lines)
+- **API**: `src/api/CLAUDE.md` - REST endpoints, middleware, services (469 lines)
+
+### Performance Characteristics
+- **Vector Search**: ~50-200ms (index size dependent)
+- **Graph Search**: ~100-500ms (traversal depth dependent)
+- **Query Expansion**: ~200-500ms (LLM call)
+- **Hybrid Search**: ~500-1000ms (expansion + parallel searches + fusion)
+- **Agent Loop**: Variable (depends on tool execution and iterations)
+
+### Default Configuration Values
+- Max context tokens: 3000 (range: 100-10000)
+- Max context documents: 5 (range: 1-20)
+- Temperature: 0.7 (range: 0.0-2.0)
+- Fusion method: "rrf" (Reciprocal Rank Fusion)
+- Vector weight: 0.6, Graph weight: 0.4
+- Query expansion enabled: True
+- Max expanded queries: 5
+- Tool max iterations: 10
+- Focus boost multiplier: 1.3x

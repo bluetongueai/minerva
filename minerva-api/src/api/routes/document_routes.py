@@ -4,6 +4,7 @@ from fastapi import Depends
 from fastapi.responses import FileResponse
 from datetime import datetime
 from pathlib import Path
+import asyncio
 from src.storage.chromadb_store import ChromaDBStore
 from src.storage.arangodb_store import ArangoDBGraphStore
 from src.storage.pdf_extractor import PDFExtractor
@@ -235,6 +236,7 @@ async def search_documents(
     store: Annotated[ChromaDBStore, Depends(get_chromadb_store)],
     graph_store: Annotated[Optional[ArangoDBGraphStore], Depends(get_arangodb_store)],
     embedder: Annotated[DocumentEmbedder, Depends(get_document_embedder)],
+    llm_client: Annotated[LLMClient, Depends(get_llm_client)],
     config: Annotated[AppConfig, Depends(get_app_config)],
     context: Annotated[RequestContext, Depends(get_request_context)]
 ):

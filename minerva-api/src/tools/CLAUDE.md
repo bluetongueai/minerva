@@ -4,7 +4,7 @@ This file provides guidance to Claude Code when working with the tools module in
 
 ## Module Overview
 
-The tools module provides a framework for creating agent-compatible tools that interact with the ChromaDB vector store. These tools enable LLM agents to perform structured operations on the document repository through a unified interface following the OpenAI function-calling specification.
+The tools module provides a comprehensive framework for creating agent-compatible tools that interact with both ChromaDB vector store and ArangoDB knowledge graph. These tools enable LLM agents to perform structured operations on the document repository and knowledge graph through a unified interface following the OpenAI function-calling specification. The system includes 15 tools spanning vector search, document management, knowledge graph queries, and external data retrieval.
 
 ## Architecture
 
@@ -33,13 +33,14 @@ The tools module provides a framework for creating agent-compatible tools that i
 #### Vector Store Tools
 
 ##### SearchTool (`search_tool.py`)
-- **Purpose**: Semantic similarity search across documents
+- **Purpose**: Semantic similarity search across documents (supports hybrid search when available)
 - **Parameters**:
-  - `query` (string, required): Search query text
+  - `query` (string, required): Search query text (1-1000 chars)
   - `n_results` (integer): Number of results (1-50, default: 5)
-  - `filter` (object): Metadata filter for results
+  - `filter` (object): Metadata filter for results (e.g., {'arxiv_id': '2301.00234'})
   - `min_score` (number): Minimum similarity threshold (0.0-1.0)
-- **Returns**: Ranked documents with scores and metadata
+- **Integration**: Uses HybridSearchService when available, falls back to direct repository search
+- **Returns**: Ranked documents with scores and truncated content (500 chars)
 
 ##### GetDocumentTool (`get_document_tool.py`)
 - **Purpose**: Retrieve specific document by ID
@@ -117,6 +118,44 @@ The tools module provides a framework for creating agent-compatible tools that i
   - `author` (string, required): Author name (partial match supported)
   - `limit` (integer): Max papers to return (1-100, default: 10)
 - **Returns**: Papers by the specified author
+
+##### GetConceptGraphTool (`get_concept_graph_tool.py`)
+- **Purpose**: Retrieve concept relationship graph for a paper
+- **Parameters**:
+  - `paper_id` (string, required): Paper identifier
+  - `max_depth` (integer): Traversal depth (1-3 hops, default: 2)
+  - `include_descriptions` (boolean): Include concept descriptions (default: true)
+- **Features**:
+  - Shows direct concepts referenced by the paper
+  - Reveals relationships between concepts (related, part_of, similar, opposite)
+  - Extended concept networks up to specified depth
+  - Provides summary statistics by concept type and relationship type
+- **Returns**: Concept graph structure with concepts, relationships, and summary
+
+##### GetPaperResourcesTool (`get_paper_resources_tool.py`)
+- **Purpose**: Retrieve datasets and code repositories associated with a paper
+- **Parameters**:
+  - `paper_id` (string, required): Paper identifier
+  - `include_datasets` (boolean): Include datasets (default: true)
+  - `include_code` (boolean): Include code repositories (default: true)
+- **Features**:
+  - Datasets with descriptions, URLs, licenses, and labeled status
+  - Dataset relationship types (uses, creates, evaluates_on)
+  - Code repositories with language and metadata
+  - Summary statistics by relationship type and language
+- **Returns**: Paper resources with datasets, code repos, and summaries
+
+##### GetDatasetPapersTool (`get_paper_resources_tool.py`)
+- **Purpose**: Find papers that use a specific dataset
+- **Parameters**:
+  - `dataset_name` (string, required): Dataset name (case-insensitive, e.g., 'ImageNet', 'COCO')
+  - `limit` (integer): Max papers to return (1-100, default: 20)
+  - `include_abstract` (boolean): Include abstracts in results (default: false)
+- **Use Cases**:
+  - Track dataset adoption and citations
+  - Find comparable experiments
+  - Discover related work through shared experimental setup
+- **Returns**: Papers using the specified dataset
 
 #### External Tools
 
@@ -200,9 +239,16 @@ result = await registry.execute_tool(
 ## Integration Points
 
 ### With ChromaDB Repository
-- All tools require DataRepository instance
+- Vector store tools require DataRepository instance
 - Direct access to vector store operations
 - Consistent query and filter interfaces
+- SearchTool integrates with HybridSearchService for enhanced retrieval
+
+### With ArangoDB Knowledge Graph
+- Knowledge graph tools require ArangoDBGraphStore instance
+- Citation network traversal and relationship queries
+- Concept and author-based discovery
+- Paper ID normalization (strips _summary suffix for graph queries)
 
 ### With LLM Agents
 - JSON schemas compatible with OpenAI function calling
@@ -214,6 +260,7 @@ result = await registry.execute_tool(
 - Tools can be exposed via FastAPI endpoints
 - Registry provides centralized tool management
 - Async execution supports concurrent operations
+- Integrated into chat service for agentic workflows
 
 ## Implementation Guidelines
 
@@ -235,9 +282,10 @@ result = await registry.execute_tool(
    - Return ToolResult with appropriate data/error
 
 4. **Register with ToolRegistry**
-   - Add to `_initialize_tools()` in registry
+   - Add to `_initialize_tools()` in registry (see tool_registry.py:60-98)
    - Update `__init__.py` exports
-   - Consider adding to default tool set
+   - Consider dependencies (repository, graph_store, llm_client, etc.)
+   - Tools are conditionally registered based on availability of dependencies
 
 ### Best Practices
 
@@ -264,6 +312,34 @@ result = await registry.execute_tool(
    - Detailed parameter descriptions
    - Example usage in docstrings
    - Update this CLAUDE.md when adding tools
+
+## Notable Tool Features
+
+### Paper ID Normalization
+Knowledge graph tools automatically handle paper ID variations:
+- ChromaDB uses `{arxiv_id}_summary` format for paper overviews
+- ArangoDB stores papers with base ArXiv ID (no suffix)
+- Tools automatically strip `_summary` suffix when querying graph (see get_paper_resources_tool.py:99)
+
+### Hybrid Search Integration
+SearchTool supports both direct vector search and hybrid search:
+- Automatically uses HybridSearchService when available
+- Falls back to direct repository search if hybrid service not configured
+- Seamless integration without parameter changes
+
+### Resource Discovery
+GetPaperResourcesTool provides comprehensive artifact tracking:
+- Datasets with relationship types (uses, creates, evaluates_on)
+- Code repositories with language detection
+- Summary statistics for quick overview
+- Optional selective retrieval (datasets only, code only, or both)
+
+### Concept Relationships
+GetConceptGraphTool reveals knowledge structure:
+- Direct concepts referenced by the paper
+- Multi-hop concept relationships (configurable depth 1-3)
+- Relationship types: related, part_of, similar, opposite
+- Deduplication of relationships in graph traversal
 
 ## Common Operations
 
@@ -361,28 +437,50 @@ await update_document_tool.execute(
 ## Configuration
 
 Tools don't have their own configuration but inherit settings from:
-- DataRepository configuration
+- DataRepository configuration (vector store tools)
+- ArangoDBGraphStore configuration (knowledge graph tools)
 - ChromaDB connection settings
 - Embedding model configuration
+- HybridSearchService configuration (SearchTool)
+- Tool system enabled via `config.tools.enabled` (default: true)
 
 ## Dependencies
 
 - `src.types.data_repository`: Repository interface
 - `src.types.document`: Document types
 - `src.types.search_result`: Search result types
+- `src.storage.arangodb_store`: Knowledge graph store
+- `src.storage.pdf_storage`: PDF storage for fetch operations
+- `src.clients.base_client`: LLM client interface
+- `src.search.hybrid_search_service`: Hybrid search integration
 - `src.logger`: Logging infrastructure
 - Standard libraries: abc, dataclasses, typing, enum, inspect, json
 
+## Tool Catalog Summary
+
+The tools module provides **15 specialized tools** organized into three categories:
+
+1. **Vector Store Tools (5)**: Document search, retrieval, listing, metadata filtering, and updates
+2. **Knowledge Graph Tools (8)**: Citation networks, concept relationships, author discovery, paper resources, and dataset tracking
+3. **External Tools (2)**: ArXiv paper fetching and web search
+
+All tools support:
+- Automatic parameter validation with type checking
+- JSON schema generation for LLM function calling
+- Async execution for concurrent operations
+- Structured error handling with detailed messages
+- Graceful degradation when dependencies unavailable
+
 ## Integration with Knowledge Graph
 
-The tools module now includes comprehensive knowledge graph integration through ArangoDB:
+The tools module includes comprehensive knowledge graph integration through ArangoDB:
 
 ### Graph-Based Tools
-- Citation network traversal tools
-- Author-based discovery
-- Concept-based paper finding
-- Citation path finding between papers
-- Multi-criteria related paper discovery
+- Citation network traversal tools (GetCitationsTool, FindCitationPathTool)
+- Author-based discovery (GetPapersByAuthorTool)
+- Concept-based paper finding (GetConceptPapersTool, GetConceptGraphTool)
+- Multi-criteria related paper discovery (GetRelatedPapersTool)
+- Research artifact tracking (GetPaperResourcesTool, GetDatasetPapersTool)
 
 ### Tool Composition
 Tools can be combined for complex workflows:
@@ -399,23 +497,28 @@ for paper in concept_papers["papers"]:
 - Base Tool framework with validation
 - ToolRegistry with dynamic management
 - **Vector Store Tools** (5 tools):
-  - SearchTool for semantic search
+  - SearchTool for semantic/hybrid search
   - GetDocumentTool for retrieval
   - ListDocumentsTool for browsing
   - MetadataSearchTool for filtered search
   - UpdateDocumentTool for metadata updates
-- **Knowledge Graph Tools** (5 tools):
+- **Knowledge Graph Tools** (8 tools):
   - GetCitationsTool for citation retrieval
   - GetRelatedPapersTool for multi-criteria discovery
   - FindCitationPathTool for citation path finding
   - GetConceptPapersTool for concept-based search
   - GetPapersByAuthorTool for author-based discovery
+  - GetConceptGraphTool for concept relationship graphs
+  - GetPaperResourcesTool for datasets and code repositories
+  - GetDatasetPapersTool for dataset-centric discovery
 - **External Tools** (2 tools):
   - FetchPaperTool for ArXiv retrieval
   - WebSearchTool for web search
+- **Total: 15 tools**
 - Full parameter validation system
 - JSON schema generation
 - Integration with chat service agent loop
+- Hybrid search service integration
 
 ### Missing/TODO
 - Delete tool for document management

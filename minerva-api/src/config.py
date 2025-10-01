@@ -333,7 +333,7 @@ class ConfigManager:
     def __init__(
         self,
         config_file: Optional[str] = None,
-        env_prefix: str = "ARXIV_RAG_",
+        env_prefix: str = "MINERVA_",
         config_class: Type[T] = AppConfig,
     ):
         """
